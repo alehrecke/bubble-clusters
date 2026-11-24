@@ -104,16 +104,16 @@ Read these pages at the start of any session before writing code:
 - `plot/` (since 2026-10-18): **bubbleplot**, headless pen-plot editions (net9 exe compiling `core/`). Seeded cluster →
   overview + per-bubble specimen/context A4 SVGs (pen layers) + PNG previews + manifest, in `editions/{animations,galleries,studies}/<name>/` (git-ignored; overnight batch scripts in `editions/_batch/`).
   Two hatching styles: `short` (Pasma-style dashes) and `long` (flowing lines), both ringing each bubble's light axis.
-  `--field light|facet|border` stroke direction (Alex prefers short + border); `--hidden solid|dash`; `--swirl 0..1`; `--light dramatic` (shadow map + AO, steep tone curve); `--style mixed` (length emerges, self-avoiding); `--outline off`; `tone` debug command; `*_plotter-landscape.svg` copies for the AxiDraw A3 (Pi config needs `model = 2`); generator 16-26 bubbles, r 0.3-1.9; `--paper a3` = 4-up A3 pages (A5 tiles); `overviews --seeds` = 4 clusters per A3.
+  `--field light|facet|border` stroke direction (Augie prefers short + border); `--hidden solid|dash`; `--swirl 0..1`; `--light dramatic` (shadow map + AO, steep tone curve); `--style mixed` (length emerges, self-avoiding); `--outline off`; `tone` debug command; `*_plotter-landscape.svg` copies for the AxiDraw A3 (Pi config needs `model = 2`); generator 16-26 bubbles, r 0.3-1.9; `--paper a3` = 4-up A3 pages (A5 tiles); `overviews --seeds` = 4 clusters per A3.
   `flipbook` (2026-11-05, `plot/Flipbook.cs`): poker-card frames + pan/tilt profile for the Orbit Flipbook
-  (Alex's personal project, `D:\AUGBOT\Personal\Practice\Projects\OrbitFlipbook`).
-  See `plot/README.md`. Check the PNGs yourself before showing Alex (Read the image).
-- `runs/`: GH recordings. When Alex asks about a run, read the newest folder's `log.jsonl`
+  (Augie's personal project, `D:\AUGBOT\Personal\Practice\Projects\OrbitFlipbook`).
+  See `plot/README.md`. Check the PNGs yourself before showing Augie (Read the image).
+- `runs/`: GH recordings. When Augie asks about a run, read the newest folder's `log.jsonl`
   and `view_*.png`, run `harness obj` on its `mesh_*.obj`, or `harness replay` the folder.
 
 Workflow: edit core → `harness bench` (must still pass) → `build_gh.py` + `gh/check` build → `dotnet build plugin -c Release`
-→ commit + push (`origin main`) → Alex restarts Rhino (plugin) or re-pastes (script).
-**Bump `Settings.Build` (gh/BubbleEngine.cs) with every change Alex will run.** It's the first line of Info and the "build" field of each
+→ commit + push (`origin main`) → Augie restarts Rhino (plugin) or re-pastes (script).
+**Bump `Settings.Build` (gh/BubbleEngine.cs) with every change Augie will run.** It's the first line of Info and the "build" field of each
 run's log header. Check it before analysing a run: the 2026-10-18_123315 run was still the previous plugin (Rhino not restarted).
 Triangle limit: `Settings.MaxTriangles` = 100k total (raised from 60k on 2026-10-18; `harness budget <runDir>` shows a cluster's cost).
 
@@ -172,7 +172,7 @@ Three fixes:
 - Adaptive edge size: `EdgesPerRadius` 6 (scale per region, floor 1/4 of base). Used by the remesher
   (`Remesher.RegionScale`, a static set around each call), NeedsRemesh, the per-vertex step cap, and rebuilds.
 Results: pack15 → one rearrangement, 120.00° (2.5° scatter) / 109.3°, pressures sane. pack10 → residual 0.0016,
-worst border 5°. Note: the GH capture showed per-bubble coloured meshes from Alex's own downstream preview
+worst border 5°. Note: the GH capture showed per-bubble coloured meshes from Augie's own downstream preview
 of the wired Bubbles output, not this component's preview.
 
 2026-10-15 GH re-run of a 15-bubble pack: settled at step 407 with 1 rearrangement (7 s pause in GH at 24k tris),
@@ -226,7 +226,7 @@ live15 scenario (`harness live addfix`): add succeeds, all 16 bubbles at 100% of
 
 GH run 2026-10-15_011442: adds r 0.8/1.4/0.4 worked; later r 0.4/0.3/0.1 failed ("new bubble got no volume", once "bubble 18
 would vanish"). The seed (r0 ~0.05–0.1) was smaller than the rebuild grid (CellSize 0.15 x 1.5 = 0.225). Fixes in `StartAdd`: r0 ≥ 1.25 grid
-cell; radius < 1 grid cell is raised (noted in the log); adds wait until no bubble is re-inflating. `harness live addmany` (Alex's 8
+cell; radius < 1 grid cell is raised (noted in the log); adds wait until no bubble is re-inflating. `harness live addmany` (Augie's 8
 presses): 15 → 23 bubbles, all at 100% volume, 120.00°/109.26°; adds go in one at a time, ~200 steps apart.
 
 **2026-10-15 drag out / drag back (fixture `drag_gh` = run 2026-10-15_213610):** a bubble dragged out separated correctly (pinch
@@ -236,7 +236,7 @@ vertex inside the other piece (ray parity against its outer films). The event ca
 `RebuildJob.Run` lowers their D by ~one rebuild-grid cell before calibration so the pieces overlap, and the diagram makes the wall.
 Contacts bypass debounce/ignore. Replay: "contact between bubbles 11 and 1: near (1-bubble piece touches 13-bubble piece)" → merged,
 then borders with 6/12 form; volumes 100%. This is also the basis for drift-in adds. Note: when saving a fixture, pick the run folder
-by name. Alex may have started another run since (the newest folder was the wrong one once).
+by name. Augie may have started another run since (the newest folder was the wrong one once).
 
 **2026-10-15 tiny-bubble run (fixture `tiny_gh`): r 0.087 at CellSize 0.15 never existed.** It kept the volume error at 100%, and
 every rebuild refused ("would vanish (NaN)"); the foam "settled" with an unresolved pinch. Fixes: GH raises radii (build + live)
@@ -263,7 +263,7 @@ Fix in `Rearranger.Detect`: threshold x the local RegionScale, and the border mu
 (async). adds28: after the last add, 7 rearrangements, then none from step ~4250 to 6000; 120.00°/109.2°, all volumes 100%.
 Benchmarks, pack10 and pack15 unchanged.
 
-**2026-10-15: Phase 2 confirmed working in GH by Alex** (resize, drag, add incl. queued small adds).
+**2026-10-15: Phase 2 confirmed working in GH by Augie** (resize, drag, add incl. queued small adds).
 Open next options: pop (T2) / separation + drift-in contact, local T1 surgery (no lossy rebuilds), Phase 4 mouse picking,
 Phase 5 seeding on a host form, Phase 6 fabrication outputs (border pipes + node swelling; panels → Membrane).
 
@@ -326,7 +326,7 @@ interior, matching the fit's interior rule. The interior merge is still untested
   LoadFixture reads it.
 - Not yet: lifting a dome off the host (it stays attached), moving the host live, mesh-host recording/replay. Calibration calls Height per
   sample, which may be slow on big Rhino mesh hosts.
-**2026-10-16 GH runs reviewed (233324 no host; 000150 / 001029 plane; 002423 / 002904 Alex's hand mesh).**
+**2026-10-16 GH runs reviewed (233324 no host; 000150 / 001029 plane; 002423 / 002904 Augie's hand mesh).**
 - The hand-mesh host works in GH (RhinoMeshHost confirmed): the cluster sits on the back of the hand, and bubbles land and press on.
   Rebuilds take ~8-10 s with the mesh host (vs ~5 s on a plane), from the closest-point queries in the mesher and calibration.
 - Fixed a repeated landing (002904: "bubble 8 lands" x3, one refused). A bubble hovering within 0.5 L wasn't cut by the solid, so it got
@@ -359,7 +359,7 @@ an r 10 bubble went in, then every rebuild was refused ("bubble 8 would vanish 0
 - Harness: `replaylive` is now deterministic (rebuild at once, applied `SimulatedDelay` = 60 steps later; `DELAY=0` for real async).
   `failrepro <fixture> <steps> [kind]` replays to the first refused rebuild and re-runs that exact job (`RebuildJob.Retry`, `Fn0`;
   `NORESCUE=1`). `rebuilddebug`, `budget`.
-**2026-10-18 (build e): generators (Option C, chosen by Alex).** Architecture: the solver outputs `Foam` = `FoamHandle` (live, in
+**2026-10-18 (build e): generators (Option C, chosen by Augie).** Architecture: the solver outputs `Foam` = `FoamHandle` (live, in
 gh/BubbleEngine.cs); generators sit downstream (no GH cycle), re-solve every solver tick, and push requests; `Wake()` restarts a settled
 solver. API: Step/Settled/Busy/CellSize/MinRadius, BubbleIds/Centroid/Radius/Pressure/BubbleAt, Borders/BorderBubbles/Nodes,
 Add/AddBatch/Pop/Wake. Scripts use it via `dynamic` (example `gh/examples/NodeSprinkle.cs`, compile-checked).
@@ -370,8 +370,8 @@ Add/AddBatch/Pop/Wake. Scripts use it via `dynamic` (example `gh/examples/NodeSp
   random, shown in Info; Pace; Reset). Harness `gen <fixture> [seed] [batches] [where]`: pack15 + 4 batches → 17/17 seeds became
   bubbles, volumes exact, identical on rerun with the same seed.
 - Recorder logs batches; `replaylive` replays them (and generator Add/Pop).
-- Next generator ideas from Alex: stream bed (bubbles float by and collect; needs direct insertion of free bubbles without a rebuild,
-  flow fields, removal downstream). Alex wants generative pen plots: random seeds fine, reproducibility nice-to-have.
+- Next generator ideas from Augie: stream bed (bubbles float by and collect; needs direct insertion of free bubbles without a rebuild,
+  flow fields, removal downstream). Augie wants generative pen plots: random seeds fine, reproducibility nice-to-have.
 **2026-10-18 (build f): Stream Bed generator.**
 - `FreeBubble.Append` + `FoamSolver.RequestInsertFree`: an icosphere appended as its own piece, no rebuild; queued and applied only with
   no rebuild pending; if it would overlap the foam (gap < 2 edges) it falls back to a normal add. `GrowRegion` extends per-region arrays.
@@ -440,10 +440,10 @@ bubbleplot: `obj <file>` command (plots a saved foam, features the most-faced in
 Previews: `editions/obj_lattice_BCC`, `obj_lattice_WP`, `obj_graded`.
 Still open: true mesh-level T1 surgery (not needed so far); tiny bubbles near the grid limit still lose volume when they're in the event.
 UI reference for Phase 4: `llm-bubble/wiki/saharan-bubbles.md` "Interaction design" (tools as scene objects, capped drag, random pops).
-Speed plan (proposed to Alex 2026-10-15, not started): compiled core DLL/.gha (~6–8x), coarse mesh while interacting + refine when idle, then optionally
+Speed plan (proposed to Augie 2026-10-15, not started): compiled core DLL/.gha (~6–8x), coarse mesh while interacting + refine when idle, then optionally
 a sphere-proxy real-time layer that displays the Möbius diagram and seeds this solver.
 
-Next (older note): Alex re-runs SETUP.md's double-bubble test in GH, then Phase 2 (live volumes/drag without rebuild).
+Next (older note): Augie re-runs SETUP.md's double-bubble test in GH, then Phase 2 (live volumes/drag without rebuild).
 
 **⚠ RECOVERY NEEDED (2026-07-13):** the saved Grasshopper document `bubblesScripts.gh` was accidentally deleted during a folder migration. A size/date-matched candidate recovered from Grasshopper's AutoSave cache is sitting in `RECOVERY/bubblesScripts_RECOVERED_CANDIDATE.gh` — **unverified, open it in Grasshopper to confirm before relying on it.** Once resolved, delete the `RECOVERY/` folder and remove this note.
 
@@ -460,12 +460,12 @@ This tool has not yet been ported into the Membrane plugin repo — it's a stand
   topology version). GH triangle guards estimate each bubble at its own size (`BubbleEngine.EstTris`).
   Tested (`harness big double`, r 3 + r 0.6 at CellSize 0.1): 4x cap → 2,555 tris but border scatter 6.7 deg (cause not found:
   not big triangles at the border, not smoothing, not convergence); 2x cap → 3.6 deg, pressures within 0.2%. Coarsening from 6 x h
-  degraded the benchmarks, hence the 15 x h threshold (benchmarks unchanged). `big add`: Alex's cluster (fixture `big_gh`) + an
+  degraded the benchmarks, hence the 15 x h threshold (benchmarks unchanged). `big add`: Augie's cluster (fixture `big_gh`) + an
   r 7.07 bubble → joins, 32k tris, 120.00 deg.
 - Films output was empty when wired after the run had settled (outputs were filled only if wired at solve time). The plugin now
   always fills outputs (`BubbleEngine.AlwaysOutput`; its preview override replaces GH's default preview). Films = walls between
   bubbles only (one mesh per pair); new output **Caps** (last) = outer films; Bubbles = closed volumes.
-- AddAt (run 2026-10-18_121617, fixture `addat_gh`): Alex's AddAt point looked inside the cluster in perspective but was 23 units in
+- AddAt (run 2026-10-18_121617, fixture `addat_gh`): Augie's AddAt point looked inside the cluster in perspective but was 23 units in
   front of it (y 26.9 vs cluster y -3.6..3.2), so the first add made a free bubble there. The second press sent the identical point
   (it hadn't updated in GH; possibly an internalised point), which was now inside that free bubble, and the old rule (global nearest
   border) put the new bubble on the cluster 23 away. `PlaceAddPoint` now uses the containing bubble's own nearest border, or its
