@@ -107,7 +107,7 @@ public static class Settings
 {
     // Bump on every change that reaches Alex (shown at the top of Info and in each run recording), so a
     // run can be matched to the build that made it. Format: date + letter.
-    public const string Build = "2026-10-24e";
+    public const string Build = "2026-11-30a";
 
     // Solver (see SolverSettings in the core for what each does).
     public static readonly double Momentum = 0.9;
@@ -148,7 +148,28 @@ public static class Settings
 
     // Run recordings (so Claude can replay / inspect a run): see ../CLAUDE.md.
     public static readonly bool RecordRuns = true;
-    public static readonly string RunsFolder = @"D:\AUGBOT\Pneuhaus\Tools\bubble-clusters\runs";
+    public static readonly string RunsFolder = ResolveRunsFolder();
+
+    // Where run recordings go, so the same source works on every machine:
+    //   1. BUBBLE_CLUSTERS_RUNS environment variable, if set
+    //   2. <repo>\runs for the compiled plugin: the csproj stamps the repo path into the assembly at build time
+    //   3. the home laptop's repo (D:\AUGBOT\...), if it exists: the paste-in script's old default
+    //   4. %LOCALAPPDATA%\BubbleClusters\runs
+    static string ResolveRunsFolder()
+    {
+        var env = Environment.GetEnvironmentVariable("BUBBLE_CLUSTERS_RUNS");
+        if (!string.IsNullOrEmpty(env)) return env;
+        try
+        {
+            foreach (AssemblyMetadataAttribute a in typeof(Settings).Assembly.GetCustomAttributes(typeof(AssemblyMetadataAttribute), false))
+                if (a.Key == "RepoRoot" && !string.IsNullOrEmpty(a.Value) && Directory.Exists(a.Value))
+                    return Path.Combine(a.Value, "runs");
+        }
+        catch { }
+        const string laptop = @"D:\AUGBOT\Pneuhaus\Tools\bubble-clusters";
+        if (Directory.Exists(laptop)) return Path.Combine(laptop, "runs");
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BubbleClusters", "runs");
+    }
     public static readonly int KeepRuns = 5;
     public static readonly int SnapshotEvery = 10;   // ticks between mesh/viewport snapshots (+ first and settled)
     public static readonly bool CaptureViewport = true;
