@@ -18,6 +18,7 @@ public class BedSettings
     public double Overlap = 0.8;         // centre distance between touching bubbles, as a fraction of r1 + r2
     public int Candidates = 8;           // drop positions tried per bubble; the lowest wins
     public int TriangleBudget = 200000;
+    public bool Draft;                   // --draft: coarse mesh, short relax, no settle pass (composition preview)
     public double Margin = 10;           // mm of paper around the drawing (plotter safety)
     // Filled in by Generate: the window (world units, on the plane z = 0) the sheet shows.
     public double WinW, WinH;
@@ -65,10 +66,11 @@ public static partial class Edition
         var mesh = MobiusMesher.Build(c, r, h, out info, plane);
         var s = new FoamSolver(mesh, new SolverSettings { Rearrange = true }) { Host = plane };
         s.SetTargetRadii(r);
+        Snap(s, "built");
         log(string.Format(CI, "foam bed (seed {0}): {1} bubbles, r {2:F2}..{3:F2}, pile height {4:F2}, window {5:F1} x {6:F1}, cell {7:F3}, {8} triangles",
             e.Seed, n, r.Min(), r.Max(), c.Max(p => p.Z + 0), b.WinW, b.WinH, h, mesh.T.Count));
-        Relax(s, log, 1200);
-        Settle(s, log);
+        if (b.Draft) { Relax(s, log, 300); log("  draft: settle pass skipped"); Snap(s, "draft done"); }
+        else { Relax(s, log, 1200); Settle(s, log); }
         return s;
     }
 

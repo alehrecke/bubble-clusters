@@ -157,6 +157,11 @@ Full sheet with a 10 mm paper margin. The solved foam is saved (`bed.obj` + `win
   sparse dots / hidden. Seed 3301: ~115k strokes, ~8.5 h.
 Seed 3301 took ~50 min to solve (234k triangles); settle ended with 7 pinched borders (not fully clean, not visible in the drawings).
 
+**Four beds per A3 (`bed --quad`, 2026-12-06):** `bubbleplot bed --quad --seeds a,b,c,d [--count 120] [--bed windows] [--margin 8] [--reuse]`
+-> `editions/studies/bedquad_<seeds>/a3_bedquad_<kind>_seeds<...>`. Each A5 quadrant is its own seed and solve with the full-sheet recipe
+(same count, layers and size range: a whole bed drawn at A5, not a crop), 8 mm margin per tile. The four solves run in parallel; foams saved
+per seed (`bed_<seed>.obj`, `window_<seed>.txt`). Solve time does not drop with --count (fixed 200k-triangle budget per bed).
+
 More styles (More.cs, 2026-10-20; most need few pen lifts): Contour = contour (skin sliced by horizontal planes, nested
 families by tone), Thread = thread (stipple points walked nearest-neighbour into long lines), Froth = froth (circles packed by tone),
 Wave = wave (parallel lines rippling with tone, nested families). `marks --obj <cluster.obj>` reuses a saved cluster.
@@ -213,3 +218,7 @@ layer with a lighter pen, or skip it). Strokes are travel-optimised within each 
 Tuning knobs live in `HatchStyle` (Hatcher.cs) and `EditionSettings` (Edition.cs).
 
 Sending to the plotter isn't automated here. See `Personal/Practice/Experiments/raspi-plotter/scripts/send-plot.ps1`.
+
+**Draft + live viewer (2026-12-06).** `bed --quad --draft` (coarse 60k-triangle mesh, short relax, no settle; any number of
+seeds, `a-b` ranges, one 4-up page per four seeds) for picking compositions before a full solve. `--watch` writes live border
+snapshots for `viewer/server.py` (see `viewer/README.md`), which also takes sketched / tagged feedback into the run folder.

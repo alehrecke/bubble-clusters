@@ -112,6 +112,7 @@ public static partial class Edition
         {
             for (int i = 0; i < 200; i++) s.Step();
             s.RearrangeLog.Clear();
+            Snap(s, "relax");
             if (s.Steps - start > minSteps && Math.Abs(last - s.Area) < 1e-4 * s.Area && !s.RebuildPending) break;
             last = s.Area;
         }
@@ -179,6 +180,7 @@ public static partial class Edition
             st = MeasureStress(s);
         }
         log("  settle: " + (st.Settled ? "clean (" + st + ")" : "still pinched (" + st + ")"));
+        Snap(s, st.Settled ? "settled" : "settled (pinched)");
         return st;
     }
 

@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>bubble viewer</title>
+<style>
+  :root { --paper:#f3eee4; --ink:#26221d; --mute:#8a8174; --line:#d9d1c3; --accent:#b4532a; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.4 ui-monospace, Consolas, monospace; color:var(--ink); background:var(--paper); display:flex; height:100vh; }
+  #side { width:290px; border-right:1px solid var(--line); overflow:auto; padding:10px; flex:none; }
+  #side h1 { font-size:14px; margin:0 0 8px; }
+  .run { padding:6px 8px; border-radius:4px; cursor:pointer; margin-bottom:2px; }
+  .run:hover { background:#e9e2d4; }
+  .run.sel { background:var(--ink); color:var(--paper); }
+  .run small { display:block; opacity:.7; }
+  .live { color:var(--accent); font-weight:bold; }
+  #main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  #tabs { display:flex; gap:4px; padding:8px 10px; border-bottom:1px solid var(--line); align-items:center; }
+  #tabs button, .tool { font:inherit; background:none; border:1px solid var(--line); border-radius:4px; padding:4px 10px; cursor:pointer; color:var(--ink); }
+  #tabs button.on, .tool.on { background:var(--ink); color:var(--paper); border-color:var(--ink); }
+  #title { margin-left:auto; color:var(--mute); }
+  #view { flex:1; overflow:auto; position:relative; }
+  #grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(420px,1fr)); gap:10px; padding:10px; }
+  .cell { border:1px solid var(--line); border-radius:6px; background:#fbf8f2; position:relative; }
+  .cell canvas.view { width:100%; aspect-ratio:4/3; display:block; cursor:grab; }
+  .cell .hud { position:absolute; left:8px; top:6px; pointer-events:none; }
+  .cell .hud b { font-size:14px; }
+  .cell .stage { position:absolute; right:8px; top:6px; padding:1px 6px; border-radius:3px; background:var(--ink); color:var(--paper); font-size:11px; }
+  .cell .stage.done { background:#5c7a4a; }
+  .cell canvas.area { position:absolute; left:8px; bottom:6px; width:calc(100% - 16px); height:28px; pointer-events:none; }
+  #sketch { display:flex; height:100%; }
+  #stage { flex:1; overflow:auto; position:relative; background:#e7e0d2; }
+  #stack { position:relative; margin:12px auto; }
+  #stack img, #stack canvas { position:absolute; left:0; top:0; }
+  #stack canvas { cursor:crosshair; touch-action:none; }
+  #panel { width:300px; border-left:1px solid var(--line); padding:10px; overflow:auto; flex:none; }
+  #panel h3 { margin:12px 0 4px; font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--mute); }
+  #panel textarea { width:100%; height:120px; font:inherit; border:1px solid var(--line); background:#fffdf8; padding:6px; }
+  .row { display:flex; flex-wrap:wrap; gap:4px; }
+  .pin { border-left:3px solid var(--accent); padding:2px 6px; margin:4px 0; background:#fffdf8; display:flex; gap:4px; }
+  .pin input { flex:1; font:inherit; border:none; background:none; }
+  #thumbs { display:flex; gap:6px; flex-wrap:wrap; }
+  #thumbs img { height:70px; border:2px solid transparent; cursor:pointer; }
+  #thumbs img.sel { border-color:var(--accent); }
+  #save { margin-top:10px; width:100%; padding:8px; background:var(--accent); color:#fff; border:none; border-radius:4px; font:inherit; cursor:pointer; }
+  #msg { margin-top:6px; color:var(--mute); }
+  .past { border-top:1px solid var(--line); padding:4px 0; }
+  .empty { padding:40px; color:var(--mute); }
+</style>
+</head>
+<body>
+<div id="side"><h1>bubble runs</h1><div id="runs"></div></div>
+<div id="main">
+  <div id="tabs">
+    <button data-tab="live" class="on">live 3D</button>
+    <button data-tab="sketch">previews + sketch</button>
+    <span id="title"></span>
+  </div>
+  <div id="view">
+    <div id="live"><div id="grid"></div></div>
+    <div id="sketch" hidden>
+      <div id="stage"><div id="stack"><img id="img" alt=""><canvas id="ink"></canvas></div></div>
+      <div id="panel">
+        <h3>preview</h3><div id="thumbs"></div>
+        <h3>draw</h3>
+        <div class="row">
+          <button class="tool on" data-tool="pen">pen</button>
+          <button class="tool" data-tool="pin">pin note</button>
+          <button class="tool" data-tool="erase">erase</button>
+          <button class="tool" id="undo">undo</button>
+          <button class="tool" id="clear">clear</button>
+        </div>
+        <div class="row" style="margin-top:4px" id="colors"></div>
+        <h3>tags</h3>
+        <div class="row" id="tags"></div>
+        <div id="pins"></div>
+        <h3>note</h3>
+        <textarea id="note" placeholder="what you like / want changed (Claude reads this)"></textarea>
+        <button id="save">save feedback for Claude</button>
+        <div id="msg"></div>
+        <h3>saved for this run</h3><div id="past"></div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+let RUNS = [], RUN = null, TAB = 'live';
+const cells = {};   // watch file -> view state
+
+// ---------- runs (polled) ----------
+async function loadRuns() {
+  try { RUNS = await (await fetch('/api/runs')).json(); } catch (e) { return; }
+  const now = Date.now() / 1000;
+  $('#runs').innerHTML = RUNS.map((r, i) => {
+    const live = r.watch.some(w => now - w.mtime < 30 && !isDone(w.stage));
+    const bits = [r.watch.length ? r.watch.length + ' watched' : '', r.images.length + ' png', r.feedback ? r.feedback + ' notes' : ''].filter(Boolean);
+    return `<div class="run ${RUN && RUN.run === r.run ? 'sel' : ''}" data-i="${i}">${live ? '<span class="live">● </span>' : ''}${esc(r.name)}<small>${r.group} · ${bits.join(' · ')}</small></div>`;
+  }).join('') || '<div class="empty">no runs</div>';
+  document.querySelectorAll('.run').forEach(el => el.onclick = () => pick(RUNS[+el.dataset.i]));
+  if (RUN) {
+    const r = RUNS.find(x => x.run === RUN.run);
+    if (r) { const newImgs = r.images.length !== RUN.images.length; RUN = r; if (TAB === 'live') refreshLive(); else if (newImgs) thumbs(); }
+  }
+}
+const isDone = st => st.startsWith('settled') || st === 'draft done';
+function pick(r) {
+  RUN = r; $('#title').textContent = r.run; IMG = null;
+  document.querySelectorAll('.run').forEach(el => el.classList.toggle('sel', RUNS[+el.dataset.i] === r));
+  $('#grid').innerHTML = ''; for (const k in cells) delete cells[k];
+  setTab(!r.watch.length && r.images.length ? 'sketch' : TAB);
+}
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+function setTab(t) {
+  TAB = t; document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+  $('#live').hidden = t !== 'live'; $('#sketch').hidden = t !== 'sketch';
+  if (!RUN) return;
+  if (t === 'live') refreshLive(); else openSketch();
+}
+
+// ---------- live 3D: plain canvas, drag = orbit, wheel = zoom, double-click = reset ----------
+async function refreshLive() {
+  if (!RUN) return;
+  if (!RUN.watch.length) { $('#grid').innerHTML = '<div class="empty">No watch snapshots in this run. Solve with <b>--watch</b>, e.g.<br>bubbleplot bed --quad --draft --watch --seeds 3401-3408</div>'; return; }
+  for (const w of RUN.watch) {
+    let c = cells[w.file];
+    if (!c) {
+      const el = document.createElement('div'); el.className = 'cell';
+      el.innerHTML = '<canvas class="view"></canvas><div class="hud"></div><div class="stage"></div><canvas class="area"></canvas>';
+      $('#grid').appendChild(el);
+      c = cells[w.file] = { el, canvas: el.querySelector('canvas.view'), data: null, mtime: 0, az: -0.5, tilt: 1.1, zoom: 1, areas: [] };
+      orbit(c);
+    }
+    if (w.mtime === c.mtime) continue;
+    c.mtime = w.mtime;
+    try { c.data = await (await fetch('/files/' + w.file + '?t=' + w.mtime)).json(); } catch (e) { continue; }   // half-written: next poll
+    const last = c.areas[c.areas.length - 1];
+    if (!last || last[0] !== c.data.step) c.areas.push([c.data.step, c.data.area]);
+    if (!c.center) fit(c);
+    draw(c);
+  }
+}
+function fit(c) {
+  const s = c.data.seg; const mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9];
+  for (let i = 0; i < s.length; i += 3) for (let k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], s[i + k]); mx[k] = Math.max(mx[k], s[i + k]); }
+  if (!s.length) return;
+  c.center = mn.map((v, k) => (v + mx[k]) / 2); c.radius = Math.hypot(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]) / 2 || 1;
+}
+function draw(c) {
+  const cv = c.canvas, dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  cv.width = W * dpr; cv.height = H * dpr;
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const d = c.data; if (!d || !c.center) return;
+  const ca = Math.cos(c.az), sa = Math.sin(c.az), ct = Math.cos(c.tilt), st = Math.sin(c.tilt);
+  const sc = Math.min(W, H) * 0.48 / c.radius * c.zoom, [cx, cy, cz] = c.center;
+  const s = d.seg, n = s.length / 6, P = new Float32Array(n * 5);
+  let dmin = 1e9, dmax = -1e9;
+  for (let i = 0; i < n; i++) {
+    let depth = 0;
+    for (let e = 0; e < 2; e++) {
+      const o = i * 6 + e * 3, x = s[o] - cx, y = s[o + 1] - cy, z = s[o + 2] - cz;
+      const x1 = ca * x - sa * y, y1 = sa * x + ca * y;            // turn about Z (the bed's up)
+      const up = st * y1 + ct * z, dep = ct * y1 - st * z;          // tilt: 0 = side view, pi/2 = from above
+      P[i * 5 + e * 2] = W / 2 + x1 * sc; P[i * 5 + e * 2 + 1] = H / 2 - up * sc; depth += dep;
+    }
+    P[i * 5 + 4] = depth / 2; dmin = Math.min(dmin, depth / 2); dmax = Math.max(dmax, depth / 2);
+  }
+  const bands = 4;   // far = faint and thin, near = dark: reads like the pen plot's depth
+  for (let b = bands - 1; b >= 0; b--) {
+    g.beginPath();
+    for (let i = 0; i < n; i++) {
+      const t = (P[i * 5 + 4] - dmin) / (dmax - dmin + 1e-9);
+      if (Math.min(bands - 1, Math.floor((1 - t) * bands)) !== b) continue;
+      g.moveTo(P[i * 5], P[i * 5 + 1]); g.lineTo(P[i * 5 + 2], P[i * 5 + 3]);
+    }
+    g.strokeStyle = `rgba(38,34,29,${0.95 - b * 0.22})`; g.lineWidth = 1.2 - b * 0.18; g.stroke();
+  }
+  c.el.querySelector('.hud').innerHTML = `<b>seed ${d.seed}</b><br>step ${d.step} · area ${d.area.toFixed(2)}<br>${d.bubbles} bubbles · ${(d.tris / 1000).toFixed(0)}k tris · ${d.rearrangements} rearr · ${esc(d.time)}`;
+  const stg = c.el.querySelector('.stage'); stg.textContent = d.stage; stg.classList.toggle('done', isDone(d.stage));
+  const ac = c.el.querySelector('canvas.area'), aw = ac.clientWidth, ah = ac.clientHeight;   // area sparkline: flat = converged
+  ac.width = aw * dpr; ac.height = ah * dpr;
+  const ag = ac.getContext('2d'); ag.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (c.areas.length > 1) {
+    const a = c.areas.map(p => p[1]), lo = Math.min(...a), hi = Math.max(...a);
+    ag.beginPath();
+    c.areas.forEach((p, i) => { const x = i / (c.areas.length - 1) * aw, y = ah - 2 - (p[1] - lo) / (hi - lo + 1e-9) * (ah - 4); i ? ag.lineTo(x, y) : ag.moveTo(x, y); });
+    ag.strokeStyle = '#b4532a'; ag.lineWidth = 1.2; ag.stroke();
+  }
+}
+function orbit(c) {
+  let drag = null;
+  c.canvas.onpointerdown = e => { drag = [e.clientX, e.clientY]; c.canvas.setPointerCapture(e.pointerId); };
+  c.canvas.onpointermove = e => {
+    if (!drag) return;
+    c.az += (e.clientX - drag[0]) * 0.01; c.tilt = Math.max(-1.57, Math.min(1.57, c.tilt + (e.clientY - drag[1]) * 0.01));
+    drag = [e.clientX, e.clientY]; draw(c);
+  };
+  c.canvas.onpointerup = () => drag = null;
+  c.canvas.onwheel = e => { e.preventDefault(); c.zoom *= e.deltaY < 0 ? 1.15 : 1 / 1.15; draw(c); };
+  c.canvas.ondblclick = () => { c.az = -0.5; c.tilt = 1.1; c.zoom = 1; draw(c); };
+}
+
+// ---------- previews + sketch + feedback ----------
+const COLORS = ['#c0392b', '#1f6fb2', '#2e8b57', '#26221d'];
+const TAGS = ['keep', 'reject', 'plot this', 'more like this', 'denser', 'sparser', 'bigger bubbles', 'smaller bubbles', 'change crop'];
+let IMG = null, tool = 'pen', color = COLORS[0], strokes = [], pins = [], tags = new Set(), cur = null;
+$('#colors').innerHTML = COLORS.map(c => `<button class="tool" data-c="${c}" style="background:${c};width:28px;height:24px"></button>`).join('');
+document.querySelectorAll('#colors button').forEach(b => b.onclick = () => { color = b.dataset.c; tool = 'pen'; tools(); });
+$('#tags').innerHTML = TAGS.map(t => `<button class="tool" data-t="${t}">${t}</button>`).join('');
+document.querySelectorAll('#tags button').forEach(b => b.onclick = () => { tags.has(b.dataset.t) ? tags.delete(b.dataset.t) : tags.add(b.dataset.t); b.classList.toggle('on'); });
+document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => { tool = b.dataset.tool; tools(); });
+function tools() { document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === tool)); }
+$('#undo').onclick = () => { strokes.pop(); redraw(); };
+$('#clear').onclick = () => { strokes = []; pins = []; redraw(); listPins(); };
+
+function thumbs() {
+  $('#thumbs').innerHTML = RUN.images.map(p => `<img src="/files/${encodeURI(p)}" data-p="${esc(p)}" title="${esc(p.split('/').pop())}" class="${p === IMG ? 'sel' : ''}">`).join('') || '<span style="color:var(--mute)">no previews yet</span>';
+  document.querySelectorAll('#thumbs img').forEach(im => im.onclick = () => loadImage(im.dataset.p));
+}
+function openSketch() {
+  thumbs();
+  if (RUN.images.length && (!IMG || !RUN.images.includes(IMG))) loadImage(RUN.images[RUN.images.length - 1]);
+  loadPast();
+}
+function loadImage(p) {
+  IMG = p; strokes = []; pins = []; tags.clear(); listPins();
+  document.querySelectorAll('#tags button').forEach(b => b.classList.remove('on'));
+  document.querySelectorAll('#thumbs img').forEach(im => im.classList.toggle('sel', im.dataset.p === p));
+  const im = $('#img');
+  im.onload = () => {
+    const k = Math.min(($('#stage').clientWidth - 24) / im.naturalWidth, ($('#stage').clientHeight - 24) / im.naturalHeight, 1);
+    const w = Math.round(im.naturalWidth * k), h = Math.round(im.naturalHeight * k);
+    im.style.width = w + 'px'; im.style.height = h + 'px';
+    const cv = $('#ink'); cv.width = im.naturalWidth; cv.height = im.naturalHeight; cv.style.width = w + 'px'; cv.style.height = h + 'px';
+    $('#stack').style.width = w + 'px'; $('#stack').style.height = h + 'px';
+    redraw();
+  };
+  im.src = '/files/' + encodeURI(p);
+}
+// stroke points and pins are stored as fractions of the image (0..1): the same at any zoom, and easy to map onto the SVG
+function pos(e) { const r = $('#ink').getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; }
+$('#ink').onpointerdown = e => {
+  const p = pos(e);
+  if (tool === 'pin') { pins.push({ x: +p[0].toFixed(4), y: +p[1].toFixed(4), text: '' }); redraw(); listPins(true); return; }
+  if (tool === 'erase') {
+    strokes = strokes.filter(s => !s.pts.some(q => Math.hypot(q[0] - p[0], q[1] - p[1]) < 0.015));
+    pins = pins.filter(q => Math.hypot(q.x - p[0], q.y - p[1]) > 0.015); redraw(); listPins(); return;
+  }
+  cur = { color, pts: [p] }; strokes.push(cur); $('#ink').setPointerCapture(e.pointerId);
+};
+$('#ink').onpointermove = e => { if (cur) { cur.pts.push(pos(e)); redraw(); } };
+$('#ink').onpointerup = () => { if (cur) cur.pts = cur.pts.map(q => [+q[0].toFixed(4), +q[1].toFixed(4)]); cur = null; };
+function paint(g, W, H) {
+  g.lineCap = g.lineJoin = 'round';
+  for (const s of strokes) {
+    g.beginPath(); s.pts.forEach((q, i) => i ? g.lineTo(q[0] * W, q[1] * H) : g.moveTo(q[0] * W, q[1] * H));
+    g.strokeStyle = s.color; g.lineWidth = W / 300; g.stroke();
+  }
+  pins.forEach((q, i) => {
+    g.beginPath(); g.arc(q.x * W, q.y * H, W / 90, 0, 7); g.fillStyle = '#b4532a'; g.fill();
+    g.fillStyle = '#fff'; g.font = `bold ${Math.round(W / 110)}px monospace`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(i + 1, q.x * W, q.y * H);
+  });
+}
+function redraw() { const cv = $('#ink'), g = cv.getContext('2d'); g.clearRect(0, 0, cv.width, cv.height); paint(g, cv.width, cv.height); }
+function listPins(focusLast) {
+  $('#pins').innerHTML = pins.map((q, i) => `<div class="pin">${i + 1}<input data-i="${i}" value="${esc(q.text)}" placeholder="note for pin ${i + 1}"></div>`).join('');
+  document.querySelectorAll('#pins input').forEach(inp => inp.oninput = () => pins[+inp.dataset.i].text = inp.value);
+  if (focusLast) { const all = document.querySelectorAll('#pins input'); if (all.length) all[all.length - 1].focus(); }
+}
+$('#save').onclick = async () => {
+  if (!RUN || !IMG) return;
+  const im = $('#img'), W = im.naturalWidth, H = im.naturalHeight;
+  const comp = document.createElement('canvas'); comp.width = W; comp.height = H;
+  const g = comp.getContext('2d'); g.drawImage(im, 0, 0); paint(g, W, H);
+  const body = { run: RUN.run, image: IMG, note: $('#note').value, tags: [...tags], pins, strokes,
+                 overlay: $('#ink').toDataURL('image/png'), composite: comp.toDataURL('image/png'), when: new Date().toISOString() };
+  let r;
+  try { r = await (await fetch('/api/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json(); }
+  catch (e) { r = { error: 'server not reachable' }; }
+  $('#msg').textContent = r.ok ? 'saved ' + r.saved + ' — tell Claude "read my notes"' : 'error: ' + r.error;
+  if (r.ok) { $('#note').value = ''; loadPast(); loadRuns(); }
+};
+async function loadPast() {
+  const f = await (await fetch('/api/feedback?run=' + encodeURIComponent(RUN.run))).json();
+  $('#past').innerHTML = f.reverse().map(x => `<div class="past"><b>${esc(x.saved)}</b> ${esc(x.image.split('/').pop())}<br>${esc(x.tags.join(', '))}${x.note ? '<br>' + esc(x.note) : ''}${x.pins.length ? '<br>' + x.pins.length + ' pins: ' + esc(x.pins.map(p => p.text).filter(Boolean).join(' / ')) : ''}</div>`).join('') || '<span style="color:var(--mute)">none yet</span>';
+}
+
+loadRuns().then(() => { if (RUNS.length) pick(RUNS[0]); });
+setInterval(loadRuns, 2500);
+window.onresize = () => { for (const k in cells) draw(cells[k]); };
+</script>
+</body>
+</html>

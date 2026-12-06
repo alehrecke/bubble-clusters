@@ -252,6 +252,77 @@ public static class Program
         {
             // Foam bed on the A3 sheet, seen from below through the plane (Bed.cs).
             //   bed --seed N [--count 120] [--layers 3] [--bed mist,lattice] [--reuse: replot the saved foam]
+            if (args.Contains("--quad"))
+            {
+                // Four foam beds on one A3 page (2026-12-06): every A5 quadrant is its own seed and its own solve with the
+                // full-sheet recipe (count, layers, size range), so each tile is a whole bed drawn at A5. Solves run in
+                // parallel; foams are saved per seed so --reuse replots in seconds.
+                //   bed --quad --seeds a,b,c,d [--count 120] [--layers 3] [--bed windows] [--margin 8] [--reuse] [--jobs 4]
+                //   --draft [--budget 60000]: composition preview (coarse mesh, short relax, no settle), any number of seeds
+                //   (list or range a-b), one 4-up page per four seeds = a contact sheet in the final layout; own _draft folder.
+                bool qdraft = args.Contains("--draft");
+                var qseeds = new List<int>();
+                foreach (var tok in opt("seeds", string.Join(",", Enumerable.Range(e.Seed, 4))).Split(','))
+                {
+                    var tt = tok.Trim(); int dash = tt.IndexOf('-', 1);
+                    if (dash > 0) { int lo = int.Parse(tt.Substring(0, dash), CI), hi = int.Parse(tt.Substring(dash + 1), CI); for (int z = lo; z <= hi; z++) qseeds.Add(z); }
+                    else qseeds.Add(int.Parse(tt, CI));
+                }
+                if (!qdraft) qseeds = qseeds.Take(4).ToList();
+                double qm = double.Parse(opt("margin", "8"), CI);
+                string qdir = Path.Combine(studyRoot, "bedquad_" + (qdraft ? qseeds.First() + "-" + qseeds.Last() + "_draft" : string.Join("-", qseeds)));
+                Directory.CreateDirectory(qdir);
+                var beds = new (EditionSettings e, BedSettings b, FoamSolver s)[qseeds.Count];
+                var qpar = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = int.Parse(opt("jobs", "4"), CI) };   // --jobs: solves at once
+                System.Threading.Tasks.Parallel.For(0, qseeds.Count, qpar, k =>
+                {
+                    int sd = qseeds[k];
+                    if (args.Contains("--watch")) Edition.Watcher = Watch.For(qdir, sd);   // live viewer snapshots (viewer/server.py)
+                    var qe = settings(sd); qe.SheetW = A3W / 2; qe.SheetH = A3H / 2;
+                    var qb = new BedSettings { Count = int.Parse(opt("count", "120")), Layers = double.Parse(opt("layers", "3"), CI), Margin = qm, Draft = qdraft };
+                    if (qdraft || opt("budget", null) != null) qb.TriangleBudget = int.Parse(opt("budget", "60000"), CI);   // 20k: cells ~2x the smallest bubble (r 0.12) -> loose unjoined bubbles
+                    string qo = Path.Combine(qdir, "bed_" + sd + ".obj"), qw = Path.Combine(qdir, "window_" + sd + ".txt");
+                    FoamSolver qs;
+                    if (args.Contains("--reuse") && File.Exists(qo) && File.Exists(qw))
+                    {
+                        var wh = File.ReadAllText(qw).Split(' ');
+                        qb.WinW = double.Parse(wh[0], CI); qb.WinH = double.Parse(wh[1], CI);
+                        qs = new FoamSolver(FoamAnalysis.FromObj(File.ReadAllText(qo)), new SolverSettings()) { Host = new PlaneHost(Vec3.Zero, new Vec3(0, 0, 1)) };
+                        log("reusing " + qo);
+                    }
+                    else
+                    {
+                        qs = Edition.GenerateBed(qe, qb, m => log("[" + sd + "] " + m));
+                        File.WriteAllText(qo, FoamAnalysis.ToObj(qs.Mesh));
+                        File.WriteAllText(qw, qb.WinW.ToString("R", CI) + " " + qb.WinH.ToString("R", CI));
+                    }
+                    beds[k] = (qe, qb, qs);
+                    Edition.Watcher = null;
+                });
+                foreach (var kind in opt("bed", "windows").Split(',').Select(k => k.Trim().ToLowerInvariant()))
+                for (int pg = 0; pg * 4 < beds.Length; pg++)
+                {
+                    var tiles = new List<Plot>();
+                    var pbeds = beds.Skip(pg * 4).Take(4).ToList();
+                    foreach (var bd in pbeds)
+                    {
+                        var hs = dense(new HatchStyle { Short = style == "short", Mixed = style == "mixed", Hyper = light == "dramatic", Field = field, Swirl = swirl, Hidden = hidden });
+                        var tp = Edition.BedSheet(bd.s, bd.b, kind, hs, bd.e, bd.e.Seed);
+                        if (tp.Layers.ContainsKey("_label")) tp.Layers["_label"].Clear();   // the full-sheet label runs into the next tile
+                        Edition.AddLabel(tp, MarkSettings.NameOf(kind).ToUpperInvariant() + "  SEED " + bd.e.Seed + (qdraft ? "  DRAFT" : ""), 2.6);
+                        log("quadrant " + bd.e.Seed + " " + kind + ": " + tp.Strokes() + " strokes");
+                        tiles.Add(tp);
+                    }
+                    var pseeds = pbeds.Select(bd => bd.e.Seed).ToList();
+                    var pe = settings(pseeds[0]); pe.SheetW = A3W; pe.SheetH = A3H;
+                    var page = Edition.Tile(tiles, A3W, A3H, 2, 2);
+                    string qname = "a3_bedquad_" + kind + "_seeds" + string.Join("-", pseeds) + (qdraft ? "_draft" : "");
+                    var qi = Edition.Write(page, qdir, qname, "Foam beds " + string.Join(", ", pseeds) + " (" + kind + (qdraft ? ", draft" : "") + ")", pe);
+                    log("A3 quad page " + kind + ": " + qi["strokes"] + " strokes, ~" + qi["estMinutes"] + " min -> " + qname);
+                }
+                log("done: " + qdir);
+                return 0;
+            }
             e.SheetW = A3W; e.SheetH = A3H;
             var b = new BedSettings { Count = int.Parse(opt("count", "120")), Layers = double.Parse(opt("layers", "3"), CI) };
             string bdir = Path.Combine(studyRoot, "bed_" + e.Seed.ToString(CI));
