@@ -271,7 +271,7 @@ public static class Program
                 }
                 if (!qdraft) qseeds = qseeds.Take(4).ToList();
                 double qm = double.Parse(opt("margin", "8"), CI);
-                string qdir = Path.Combine(studyRoot, "bedquad_" + (qdraft ? qseeds.First() + "-" + qseeds.Last() + "_draft" : string.Join("-", qseeds)));
+                string qdir = Path.Combine(studyRoot, (args.Contains("--box") ? "boxquad_" : "bedquad_") + (qdraft ? qseeds.First() + "-" + qseeds.Last() + "_draft" : string.Join("-", qseeds)));
                 Directory.CreateDirectory(qdir);
                 var beds = new (EditionSettings e, BedSettings b, FoamSolver s)[qseeds.Count];
                 var qpar = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = int.Parse(opt("jobs", "4"), CI) };   // --jobs: solves at once
@@ -280,7 +280,9 @@ public static class Program
                     int sd = qseeds[k];
                     if (args.Contains("--watch")) Edition.Watcher = Watch.For(qdir, sd);   // live viewer snapshots (viewer/server.py)
                     var qe = settings(sd); qe.SheetW = A3W / 2; qe.SheetH = A3H / 2;
-                    var qb = new BedSettings { Count = int.Parse(opt("count", "120")), Layers = double.Parse(opt("layers", "3"), CI), Margin = qm, Draft = qdraft };
+                    var qb = new BedSettings { Count = int.Parse(opt("count", "120")), Layers = double.Parse(opt("layers", "3"), CI), Margin = qm, Draft = qdraft, Box = args.Contains("--box"), Inset = double.Parse(opt("inset", "0.6"), CI) };
+                    if (opt("rmin", null) != null) qb.RMin = double.Parse(opt("rmin", null), CI);
+                    if (opt("rmax", null) != null) qb.RMax = double.Parse(opt("rmax", null), CI);
                     if (qdraft || opt("budget", null) != null) qb.TriangleBudget = int.Parse(opt("budget", "60000"), CI);   // 20k: cells ~2x the smallest bubble (r 0.12) -> loose unjoined bubbles
                     string qo = Path.Combine(qdir, "bed_" + sd + ".obj"), qw = Path.Combine(qdir, "window_" + sd + ".txt");
                     FoamSolver qs;

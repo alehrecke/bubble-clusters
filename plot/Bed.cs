@@ -18,7 +18,9 @@ public class BedSettings
     public double Overlap = 0.8;         // centre distance between touching bubbles, as a fraction of r1 + r2
     public int Candidates = 8;           // drop positions tried per bubble; the lowest wins
     public int TriangleBudget = 200000;
-    public bool Draft;                   // --draft: coarse mesh, short relax, no settle pass (composition preview)
+    public bool Draft;
+    public bool Box;                     // --box: an open glass box (floor + 4 walls) = the window + Inset per side; walls cropped out
+    public double Inset = 0.6;           // box margin outside the window, x RMax                   // --draft: coarse mesh, short relax, no settle pass (composition preview)
     public double Margin = 10;           // mm of paper around the drawing (plotter safety)
     // Filled in by Generate: the window (world units, on the plane z = 0) the sheet shows.
     public double WinW, WinH;
@@ -35,7 +37,7 @@ public static partial class Edition
         // Window with the sheet's aspect; deposition area = window + a rim, sized so the footprints cover it
         // b.Layers times over.
         double aspect = (e.SheetH - 2 * b.Margin) / (e.SheetW - 2 * b.Margin);
-        double rim = 0.6 * b.RMax, A = r.Sum(x => Math.PI * x * x) / b.Layers;
+        double rim = (b.Box ? b.Inset : 0.6) * b.RMax, A = r.Sum(x => Math.PI * x * x) / b.Layers;
         double qa = aspect, qb = 2 * rim * (1 + aspect), qc = 4 * rim * rim - A;
         double w = (-qb + Math.Sqrt(qb * qb - 4 * qa * qc)) / (2 * qa);
         b.WinW = w; b.WinH = w * aspect;
@@ -48,7 +50,9 @@ public static partial class Edition
             Vec3 best = Vec3.Zero; double bz = double.MaxValue;
             for (int t = 0; t < b.Candidates; t++)
             {
-                double x = (rng.NextDouble() * 2 - 1) * dx, y = (rng.NextDouble() * 2 - 1) * dy, z = 0.3 * r[i];
+                // box: centres kept inside the walls (a bubble may touch a wall, not straddle it)
+                double ix = b.Box ? Math.Max(0, dx - 0.7 * r[i]) : dx, iy = b.Box ? Math.Max(0, dy - 0.7 * r[i]) : dy;
+                double x = (rng.NextDouble() * 2 - 1) * ix, y = (rng.NextDouble() * 2 - 1) * iy, z = 0.3 * r[i];
                 for (int j = 0; j < c.Count; j++)
                 {
                     double reach = b.Overlap * (r[i] + r[j]);
@@ -59,7 +63,7 @@ public static partial class Edition
             }
             c.Add(best);
         }
-        var plane = new PlaneHost(Vec3.Zero, new Vec3(0, 0, 1));
+        HostSurface plane = b.Box ? (HostSurface)new BoxHost(0, 0, dx, dy) : new PlaneHost(Vec3.Zero, new Vec3(0, 0, 1));
         double area = r.Sum(x => 4 * Math.PI * x * x);
         double h = Math.Max(r.Min() / 5, Math.Sqrt(area / (0.433 * b.TriangleBudget)));
         string info;
@@ -67,6 +71,7 @@ public static partial class Edition
         var s = new FoamSolver(mesh, new SolverSettings { Rearrange = true }) { Host = plane };
         s.SetTargetRadii(r);
         Snap(s, "built");
+        if (b.Box) log(string.Format(CI, "  glass box {0:F2} x {1:F2} (window + {2:F2} per side, cropped out)", 2 * dx, 2 * dy, dx - w / 2));
         log(string.Format(CI, "foam bed (seed {0}): {1} bubbles, r {2:F2}..{3:F2}, pile height {4:F2}, window {5:F1} x {6:F1}, cell {7:F3}, {8} triangles",
             e.Seed, n, r.Min(), r.Max(), c.Max(p => p.Z + 0), b.WinW, b.WinH, h, mesh.T.Count));
         if (b.Draft) { Relax(s, log, 300); log("  draft: settle pass skipped"); Snap(s, "draft done"); }
