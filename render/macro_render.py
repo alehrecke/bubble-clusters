@@ -1,0 +1,249 @@
+r"""Macro-photo render of a solved foam (2026-12-06): dark backdrop, softbox reflections, thin-film films, shallow DoF.
+
+blender --background --factory-startup --python render/macro_render.py -- <cluster.obj> <out.png> [key=value ...]
+
+keys (defaults in P): res, samples, lens (mm), fstop, focus (0 = nearest film .. 1 = farthest, along the view),
+az / el (deg, camera orbit), dist (x cluster radius, widened to fit), film_min / film_max (nm), border (tube radius,
+x cluster radius; 0 = none), size_mm (cluster radius in mm; sets the DoF), light (softbox size), bg (backdrop grey), key / rim (light power), seed (thin-film noise), outer_only (1 = hide
+interior walls), aspect, frame (cluster | bed: a bubbleplot bed OBJ seen from above, cropped inside its plot window; unit_mm,
+border_mm, crop, cx / cy = window offset -1..1), film (color | clear), zoom (move the camera in; with lens=24 = close + wide), swell (border
+thickening at nodes), fillet (1 = merge borders through a volume: smooth organic junctions), voxel / smooth. Writes <out.png> and <out>.json with the values used, so a liked frame can be reproduced
+and stippled later.
+"""
+import bpy, sys, json, math, os
+import numpy as np
+from mathutils import Vector
+
+argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+OBJ, OUT = argv[0], os.path.abspath(argv[1])
+P = dict(res=1600, samples=256, lens=100.0, fstop=2.8, focus=0.35, az=35.0, el=22.0, dist=3.2, film_min=100.0, film_max=450.0,
+         border=0.012, bg=0.015, film="color", zoom=1.0, swell=0.8, fillet=1, voxel=0.25, smooth=4, key=60.0, rim=40.0, size_mm=30.0, light=0.5, look="Punchy", exposure=0.0, seed=3.0, outer_only=0, aspect=1.333,
+         frame="cluster", unit_mm=4.0, border_mm=0.0, crop=0.6, cx=0.0, cy=0.0)
+for kv in argv[2:]:
+    k, v = kv.split("=", 1)
+    P[k] = type(P[k])(v) if k in P else v
+
+# ---------- read the foam OBJ (groups rA_B = film between bubbles A and B, 0 = outside) ----------
+V, F, G = [], [], []
+g = (0, 0)
+for line in open(OBJ):
+    if line.startswith("v "):
+        V.append([float(x) for x in line.split()[1:4]])
+    elif line.startswith("g "):
+        a, b = line.split()[1][1:].split("_"); g = (int(a), int(b))
+    elif line.startswith("f "):
+        F.append([int(t.split("/")[0]) - 1 for t in line.split()[1:4]]); G.append(g)
+V = np.array(V); F = np.array(F); outer = np.array([a == 0 or b == 0 for a, b in G])
+foot = np.array([a < 0 or b < 0 for a, b in G])                  # footprints on a host (bed floor): never drawn
+BED = P["frame"] == "bed"
+if BED:
+    # a foam bed (bubbleplot bed): keep real proportions, unit_mm per model unit; frame the plot window from above
+    win = os.path.join(os.path.dirname(OBJ), "window_" + os.path.basename(OBJ).split("_")[-1].replace(".obj", ".txt"))
+    WW, WH = (map(float, open(win).read().split()) if os.path.exists(win) else (np.ptp(V[:, 0]) * 0.6, np.ptp(V[:, 1]) * 0.6))
+    V[:, :2] -= (V[:, :2].min(0) + V[:, :2].max(0)) / 2
+    V *= P["unit_mm"] / 1000
+    WW *= P["unit_mm"] / 1000; WH *= P["unit_mm"] / 1000
+    R = max(WW, WH) / 2                                          # lights and border sizes scale with the framed window
+else:
+    V -= (V.min(0) + V.max(0)) / 2
+    V *= P["size_mm"] / 1000 / np.linalg.norm(V, axis=1).max()     # real size (metres): a macro shot's depth of field
+    R = float(np.linalg.norm(V, axis=1).max())
+
+# Plateau borders: edges shared by 3+ films, plus contact lines (a film meeting a footprint)
+e = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+ef = np.concatenate([foot, foot, foot])
+ue, inv, cnt = np.unique(e, axis=0, return_inverse=True, return_counts=True)
+nfoot = np.bincount(inv.ravel(), weights=ef, minlength=len(ue))
+borders = ue[(cnt - nfoot >= 3) | ((nfoot >= 1) & (cnt - nfoot >= 1))]
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+sc = bpy.context.scene
+
+
+def mesh_obj(name, verts, faces=(), edges=()):
+    me = bpy.data.meshes.new(name); me.from_pydata(verts.tolist(), [list(map(int, x)) for x in edges], [list(map(int, x)) for x in faces]); me.update()
+    ob = bpy.data.objects.new(name, me); sc.collection.objects.link(ob); return ob
+
+
+def clear_film_material():
+    """Colourless film (the first tests): transparent + a black, specular-only water surface."""
+    m = bpy.data.materials.new("film_clear"); m.use_nodes = True; N = m.node_tree.nodes; L = m.node_tree.links
+    N.clear()
+    out = N.new("ShaderNodeOutputMaterial"); pr = N.new("ShaderNodeBsdfPrincipled")
+    pr.inputs["Base Color"].default_value = (0, 0, 0, 1); pr.inputs["Roughness"].default_value = 0.0; pr.inputs["IOR"].default_value = 1.33
+    tr = N.new("ShaderNodeBsdfTransparent"); add = N.new("ShaderNodeAddShader")
+    L.new(tr.outputs[0], add.inputs[0]); L.new(pr.outputs[0], add.inputs[1]); L.new(add.outputs[0], out.inputs["Surface"])
+    return m
+
+
+def film_material():
+    """Soap film: air | water film | air = Principled with IOR 1.0 (air behind), Thin Film IOR 1.33, full transmission.
+    (IOR 1.33 under a 1.33 film gives no interference: that was the first try's grey.) IOR 1.0 also means no refraction,
+    right for films nanometres thick."""
+    m = bpy.data.materials.new("film"); m.use_nodes = True; nt = m.node_tree; N = nt.nodes; L = nt.links
+    N.clear()
+    out = N.new("ShaderNodeOutputMaterial")
+    pr = N.new("ShaderNodeBsdfPrincipled")
+    pr.inputs["Base Color"].default_value = (1, 1, 1, 1); pr.inputs["Roughness"].default_value = 0.0
+    pr.inputs["IOR"].default_value = 1.0; pr.inputs["Thin Film IOR"].default_value = 1.33
+    pr.inputs["Transmission Weight"].default_value = 1.0
+    # thickness: swirling noise, thinner toward the top (films drain)
+    co = N.new("ShaderNodeTexCoord"); mp = N.new("ShaderNodeMapping")
+    mp.inputs["Location"].default_value = (P["seed"], P["seed"] * 1.7, 0)
+    no = N.new("ShaderNodeTexNoise"); no.inputs["Scale"].default_value = 6.0 / R
+    no.inputs["Detail"].default_value = 6; no.inputs["Distortion"].default_value = 1.5
+    sep = N.new("ShaderNodeSeparateXYZ")
+    zr = N.new("ShaderNodeMapRange")
+    zr.inputs[1].default_value = -R; zr.inputs[2].default_value = R; zr.inputs[3].default_value = 1.0; zr.inputs[4].default_value = 0.55
+    mul = N.new("ShaderNodeMath"); mul.operation = "MULTIPLY"
+    rng = N.new("ShaderNodeMapRange"); rng.inputs[3].default_value = P["film_min"]; rng.inputs[4].default_value = P["film_max"]
+    L.new(co.outputs["Object"], mp.inputs["Vector"]); L.new(mp.outputs["Vector"], no.inputs["Vector"])
+    L.new(co.outputs["Object"], sep.inputs["Vector"]); L.new(sep.outputs["Z"], zr.inputs[0])
+    L.new(no.outputs["Fac"], mul.inputs[0]); L.new(zr.outputs[0], mul.inputs[1])
+    L.new(mul.outputs[0], rng.inputs[0]); L.new(rng.outputs[0], pr.inputs["Thin Film Thickness"])
+    L.new(pr.outputs[0], out.inputs["Surface"])
+    return m
+
+
+def border_material():
+    m = bpy.data.materials.new("border"); m.use_nodes = True
+    pr = m.node_tree.nodes["Principled BSDF"]
+    pr.inputs["Base Color"].default_value = (1, 1, 1, 1); pr.inputs["Roughness"].default_value = 0.05
+    pr.inputs["Transmission Weight"].default_value = 1.0; pr.inputs["IOR"].default_value = 1.33
+    return m
+
+
+keep = (outer if P["outer_only"] else np.ones(len(F), bool)) & ~foot
+films = mesh_obj("films", V, faces=F[keep]); films.data.materials.append(clear_film_material() if P["film"] == "clear" else film_material())
+films.data.polygons.foreach_set("use_smooth", [True] * len(films.data.polygons))
+films.visible_shadow = False
+
+def border_object():
+    """Plateau borders as water tubes that swell toward their nodes (as real borders do), merged through a volume and
+    smoothed so junctions read as soft fillets (fillet=0: plain swollen tubes)."""
+    from mathutils.kdtree import KDTree
+    r0 = P["border_mm"] / 1000 if P["border_mm"] > 0 else P["border"] * R
+    used = np.unique(borders); remap = -np.ones(len(V), int); remap[used] = np.arange(len(used))
+    BV = V[used]; BE = remap[borders]
+    deg = np.bincount(BE.ravel(), minlength=len(BV)); nodes = np.where(deg >= 3)[0]
+    rad = np.full(len(BV), r0)
+    if len(nodes):
+        kd = KDTree(len(nodes))
+        for i, n in enumerate(nodes): kd.insert(BV[n], i)
+        kd.balance()
+        dist = np.array([kd.find(v)[2] for v in BV])
+        rad = r0 * (1 + P["swell"] * np.exp(-(dist / (4 * r0)) ** 2))
+    bo = mesh_obj("borders", BV, edges=BE)
+    at = bo.data.attributes.new("rad", "FLOAT", "POINT"); at.data.foreach_set("value", rad.astype(np.float32))
+
+    ng = bpy.data.node_groups.new("plateau", "GeometryNodeTree")
+    ng.interface.new_socket(name="Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    ng.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    N = ng.nodes; L = ng.links
+    gi = N.new("NodeGroupInput"); go = N.new("NodeGroupOutput")
+    m2c = N.new("GeometryNodeMeshToCurve")
+    na = N.new("GeometryNodeInputNamedAttribute"); na.data_type = "FLOAT"; na.inputs["Name"].default_value = "rad"
+    scr = N.new("GeometryNodeSetCurveRadius")
+    circ = N.new("GeometryNodeCurvePrimitiveCircle"); circ.inputs["Resolution"].default_value = 10; circ.inputs["Radius"].default_value = 1.0
+    c2m = N.new("GeometryNodeCurveToMesh")
+    L.new(gi.outputs[0], m2c.inputs["Mesh"]); L.new(m2c.outputs[0], scr.inputs["Curve"]); L.new(na.outputs["Attribute"], scr.inputs["Radius"])
+    L.new(scr.outputs[0], c2m.inputs["Curve"]); L.new(circ.outputs["Curve"], c2m.inputs["Profile Curve"])
+    if "Scale" in c2m.inputs:
+        L.new(N.new("GeometryNodeInputRadius").outputs[0], c2m.inputs["Scale"])
+    if "Fill Caps" in c2m.inputs: c2m.inputs["Fill Caps"].default_value = True
+    last = c2m.outputs[0]
+    if P["fillet"]:
+        vs = r0 * P["voxel"]
+        m2v = N.new("GeometryNodeMeshToVolume"); v2m = N.new("GeometryNodeVolumeToMesh")
+        for nd in (m2v, v2m):
+            if hasattr(nd, "resolution_mode"): nd.resolution_mode = "VOXEL_SIZE"
+            if "Resolution Mode" in nd.inputs: nd.inputs["Resolution Mode"].default_value = "Size"
+            if "Voxel Size" in nd.inputs: nd.inputs["Voxel Size"].default_value = vs
+        if "Interior Band Width" in m2v.inputs: m2v.inputs["Interior Band Width"].default_value = 2 * r0
+        print("volume nodes:", [s.name for s in m2v.inputs], [s.name for s in v2m.inputs], flush=True)
+        L.new(last, m2v.inputs["Mesh"]); L.new(m2v.outputs[0], v2m.inputs["Volume"]); last = v2m.outputs[0]
+        if P["smooth"] > 0:
+            blur = N.new("GeometryNodeBlurAttribute"); blur.data_type = "FLOAT_VECTOR"; blur.inputs["Iterations"].default_value = P["smooth"]
+            L.new(N.new("GeometryNodeInputPosition").outputs[0], blur.inputs["Value"])
+            sp = N.new("GeometryNodeSetPosition"); L.new(last, sp.inputs["Geometry"]); L.new(blur.outputs[0], sp.inputs["Position"]); last = sp.outputs[0]
+    ss = N.new("GeometryNodeSetShadeSmooth"); L.new(last, ss.inputs["Geometry"])
+    sm = N.new("GeometryNodeSetMaterial"); sm.inputs["Material"].default_value = border_material()
+    L.new(ss.outputs[0], sm.inputs["Geometry"]); L.new(sm.outputs[0], go.inputs[0])
+    mod = bo.modifiers.new("plateau", "NODES"); mod.node_group = ng
+    bo.visible_shadow = False
+    return bo, int(len(nodes))
+
+
+if P["border"] > 0 and len(borders):
+    _, n_nodes = border_object(); print(f"borders: {len(borders)} edges, {n_nodes} nodes, tube r {(P['border_mm'] or P['border'] * R * 1000):.2f} mm", flush=True)
+
+# ---------- camera ----------
+az, el = math.radians(P["az"]), math.radians(P["el"])
+dirv = Vector((math.cos(el) * math.sin(az), -math.cos(el) * math.cos(az), math.sin(el)))
+half = math.atan(18 / P["lens"] / P["aspect"])            # half-angle of the short (vertical) side, 36 mm sensor
+if BED:
+    # look down into the pile from the top layer: the crop (fraction of the plot window's short side) fills the frame
+    T = Vector((P["cx"] * WW / 2, P["cy"] * WH / 2, float(V[:, 2].max()) * 0.85))
+    d = P["crop"] * min(WW, WH) / 2 / math.tan(half)
+else:
+    T = Vector((0, 0, 0))
+    d = max(P["dist"] * R, R / math.tan(half) / 0.85)     # cluster fills ~85% of the short side
+    d = max(d / P["zoom"], 1.1 * R)                        # zoom > 1: move in (with a short lens: close + wide)
+cd = bpy.data.cameras.new("cam"); cam = bpy.data.objects.new("cam", cd); sc.collection.objects.link(cam); sc.camera = cam
+cam.location = T + dirv * d; cam.rotation_euler = (-dirv).to_track_quat("-Z", "Y").to_euler()
+cd.clip_start = 0.002 * R; cd.clip_end = 1000 * R; cd.lens = P["lens"]; cd.sensor_width = 36; cd.sensor_fit = "HORIZONTAL"
+cd.dof.use_dof = True; cd.dof.aperture_fstop = P["fstop"]
+depths = d - (V - np.array(T)) @ np.array(dirv)
+if BED: depths = depths[depths > 0.3 * d]                    # films beside / behind the camera don't set the focus range
+lo, hi = np.percentile(depths, 2), np.percentile(depths, 98)
+cd.dof.focus_distance = float(lo + P["focus"] * (hi - lo))
+
+# ---------- lights: two softboxes (their reflections are the bubble-photo highlights) + a rim ----------
+def area(name, power, w, h, loc):
+    ld = bpy.data.lights.new(name, "AREA"); ld.energy = power; ld.shape = "RECTANGLE"; ld.size = w; ld.size_y = h
+    ob = bpy.data.objects.new(name, ld); sc.collection.objects.link(ob); ob.location = T + Vector(loc)
+    ob.visible_camera = False      # seen through the films it showed as a white panel; its reflections stay
+    ob.rotation_euler = (-Vector(loc)).to_track_quat("-Z", "Y").to_euler(); return ob
+
+right = Vector((math.cos(az), math.sin(az), 0)); up = Vector((0, 0, 1))
+s = P["light"]   # softbox size (x cluster radius): smaller = crisper window highlights
+if BED:
+    # low ring of softboxes: flat films mirror them away from the camera, round borders catch them (dark films, bright wires)
+    for k in range(4):
+        a = az + math.radians(45 + 90 * k); hor = Vector((math.cos(a), math.sin(a), 0))
+        area("ring%d" % k, P["key"] * R * R * (1.0 if k % 2 == 0 else 0.5), 2.0 * R * s, 1.0 * R * s, hor * 3.0 * R + up * 0.4 * R)
+else:
+  area("key", P["key"] * R * R, 1.5 * R * s, 2.5 * R * s, dirv * 3.0 * R + right * 2.5 * R + up * 2.5 * R)
+  area("fill", P["key"] * 0.3 * R * R, 1.2 * R * s, 3.0 * R * s, dirv * 3.0 * R - right * 3.0 * R + up * 0.5 * R)
+  area("rim", P["rim"] * R * R, 2.0 * R * s, 2.0 * R * s, -dirv * 3.0 * R + up * 2.0 * R)
+
+w = bpy.data.worlds.new("w"); sc.world = w; w.use_nodes = True
+w.node_tree.nodes["Background"].inputs["Color"].default_value = (P["bg"], P["bg"], P["bg"], 1)
+
+# ---------- render ----------
+sc.render.engine = "CYCLES"; cy = sc.cycles
+cy.samples = P["samples"]; cy.use_denoising = True
+cy.transparent_max_bounces = 128; cy.max_bounces = 32; cy.glossy_bounces = 8; cy.transmission_bounces = 32
+try:
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    for kind in ("OPTIX", "CUDA", "HIP", "ONEAPI"):
+        try:
+            prefs.compute_device_type = kind; prefs.get_devices()
+        except TypeError:
+            continue
+        if any(dv.type == kind for dv in prefs.devices):
+            for dv in prefs.devices: dv.use = dv.type == kind
+            cy.device = "GPU"; break
+except Exception as ex:
+    print("gpu setup:", ex)
+sc.render.resolution_x = P["res"]; sc.render.resolution_y = int(P["res"] / P["aspect"]); sc.render.resolution_percentage = 100
+sc.view_settings.view_transform = "AgX"; sc.view_settings.exposure = P["exposure"]
+try: sc.view_settings.look = "AgX - " + P["look"]
+except TypeError: pass
+sc.render.filepath = OUT; sc.render.image_settings.file_format = "PNG"
+print(f"render: {len(F)} tris ({int(keep.sum())} shown), {len(borders)} border edges, R {R:.2f}, device {cy.device}, "
+      f"cam dist {d:.2f}, focus {cd.dof.focus_distance:.2f} (films {lo:.2f}..{hi:.2f})", flush=True)
+bpy.ops.render.render(write_still=True)
+json.dump(dict(P, obj=OBJ, R=R, cam_dist=d, focus_distance=cd.dof.focus_distance, device=cy.device),
+          open(os.path.splitext(OUT)[0] + ".json", "w"), indent=1)
+print("wrote", OUT, flush=True)

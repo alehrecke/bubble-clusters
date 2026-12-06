@@ -2,7 +2,7 @@ r"""Bubble-clusters live viewer + sketch feedback (2026-12-06). Standard library
 
     python viewer/server.py [--editions <dir>] [--port 8765]      then open http://localhost:8765
 
- - /api/runs              runs under editions/{studies,galleries,animations}: watch snapshots (from bubbleplot --watch),
+ - /api/runs              runs under editions/{renders,studies,galleries,animations}: watch snapshots (from bubbleplot --watch),
                           preview PNGs, feedback count; newest first
  - /files/<rel path>      any file under editions/ (snapshots, previews)
  - POST /api/feedback     {run, image, note, tags, pins, strokes, overlay, composite} -> <run>/feedback/<stamp>.json
@@ -20,7 +20,7 @@ ap.add_argument("--editions", default=os.path.join(HERE, "..", "editions"))
 ap.add_argument("--port", type=int, default=8765)
 A = ap.parse_args()
 ROOT = os.path.realpath(A.editions)
-GROUPS = ("studies", "galleries", "animations")
+GROUPS = ("renders", "studies", "galleries", "animations")
 HEAD = re.compile(r'"seed":(\d+),"stage":"([^"]*)","step":(\d+),"area":([\d.]+),"tris":(\d+),"bubbles":(\d+),"rearrangements":(\d+),"time":"([^"]*)"')
 
 
