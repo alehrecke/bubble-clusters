@@ -17,7 +17,7 @@ from mathutils import Vector
 
 argv = sys.argv[sys.argv.index("--") + 1:]
 ADIR, OUT = os.path.abspath(argv[0]), os.path.abspath(argv[1])
-P = dict(every=2, res=1280, samples=96, fps=24, size_mm=30.0, lens=100.0, fstop=2.0, focus=0.35, az=35.0, el=22.0,
+P = dict(every=2, res=1280, samples=96, fps=24, size_mm=30.0, lens=100.0, fstop=5.6, focus=0.5, orbit_frames=0, orbit_deg=360.0, az=35.0, el=22.0,
          key=8.0, rim=40.0, light=1.0, film_min=100.0, film_max=450.0, border=0.004, seed=3.0, look="Punchy", exposure=0.0,
          bg=0.015, follow=1, loop=1, first=0, last=-1, aspect=1.333)
 for kv in argv[2:]:
@@ -126,10 +126,20 @@ cd.dof.use_dof = True; cd.dof.aperture_fstop = P["fstop"]
 cam.rotation_euler = (-dirv).to_track_quat("-Z", "Y").to_euler()
 
 
+LIGHTS = []   # (object, base offset, base power, base w, base h): rescaled with the cluster each frame
+
+
 def area(name, power, w, h, loc):
     ld = bpy.data.lights.new(name, "AREA"); ld.energy = power; ld.shape = "RECTANGLE"; ld.size = w; ld.size_y = h
     ob = bpy.data.objects.new(name, ld); sc.collection.objects.link(ob); ob.location = loc; ob.visible_camera = False
     ob.rotation_euler = (-Vector(loc)).to_track_quat("-Z", "Y").to_euler()
+    LIGHTS.append((ob, Vector(loc), power, w, h))
+
+
+def place_lights(tgt, r):
+    k = r / R                                   # lights follow the growing cluster: same look at every size
+    for ob, off, pw, w, h in LIGHTS:
+        ob.location = tgt + off * k; ob.data.energy = pw * k * k; ob.data.size = w * k; ob.data.size_y = h * k
 
 
 right = Vector((math.cos(az), math.sin(az), 0)); up = Vector((0, 0, 1)); s = P["light"]
@@ -174,7 +184,7 @@ for i, (fi, fn, _, _) in enumerate(rows):
     V, F = load(fn)
     Vs = set_frame(V, F)
     d = rs[i] / math.tan(half) / 0.85
-    tgt = Vector(cs[i].tolist()); cam.location = tgt + dirv * d
+    tgt = Vector(cs[i].tolist()); cam.location = tgt + dirv * d; place_lights(tgt, rs[i])
     dep = d - (Vs - cs[i]) @ np.array(dirv)
     lo, hi = np.percentile(dep, 2), np.percentile(dep, 98)
     cd.dof.focus_distance = float(lo + P["focus"] * (hi - lo))
@@ -183,7 +193,21 @@ for i, (fi, fn, _, _) in enumerate(rows):
     el_ = time.time() - t0
     print(f"frame {i + 1}/{len(rows)} (anim frame {fi}, {len(F)} tris): {el_ / (i + 1):.1f} s/frame, ~{el_ / (i + 1) * (len(rows) - i - 1) / 60:.0f} min left", flush=True)
 
-seq = outs + (outs[-2:0:-1] if P["loop"] else [])
+# slow orbit round the finished cluster: camera turns, lights stay put, so reflections sweep across the films
+n0 = len(outs)
+for j in range(P["orbit_frames"]):
+    a = az + math.radians(P["orbit_deg"]) * (j + 1) / P["orbit_frames"]
+    dv = Vector((math.cos(el) * math.sin(a), -math.cos(el) * math.cos(a), math.sin(el)))
+    d = rs[-1] / math.tan(half) / 0.85; tgt = Vector(cs[-1].tolist())
+    cam.location = tgt + dv * d; cam.rotation_euler = (-dv).to_track_quat("-Z", "Y").to_euler()
+    dep = d - (Vs - cs[-1]) @ np.array(dv); lo, hi = np.percentile(dep, 2), np.percentile(dep, 98)
+    cd.dof.focus_distance = float(lo + P["focus"] * (hi - lo))
+    fo = os.path.join(OUT, "frames", "f%04d.png" % (n0 + j)); sc.render.filepath = fo
+    bpy.ops.render.render(write_still=True); outs.append(fo)
+    el_ = time.time() - t0
+    print(f"orbit {j + 1}/{P['orbit_frames']}: ~{el_ / len(outs) * (P['orbit_frames'] - j - 1) / 60:.0f} min left", flush=True)
+
+seq = outs + (outs[-2:0:-1] if P["loop"] and not P["orbit_frames"] else [])
 lst = os.path.join(OUT, "frames.txt")
 with open(lst, "w") as f:
     for p in seq: f.write("file '%s'\nduration %f\n" % (p.replace("\\", "/"), 1 / P["fps"]))

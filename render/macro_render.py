@@ -18,7 +18,7 @@ argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 OBJ, OUT = argv[0], os.path.abspath(argv[1])
 P = dict(res=1600, samples=256, lens=100.0, fstop=2.8, focus=0.35, az=35.0, el=22.0, dist=3.2, film_min=100.0, film_max=450.0,
          border=0.012, bg=0.015, film="color", zoom=1.0, swell=0.8, fillet=1, voxel=0.25, smooth=4, key=60.0, rim=40.0, size_mm=30.0, light=0.5, look="Punchy", exposure=0.0, seed=3.0, outer_only=0, aspect=1.333,
-         frame="cluster", unit_mm=4.0, border_mm=0.0, crop=0.6, cx=0.0, cy=0.0, lights="ring", film_spec=1.0)
+         frame="cluster", unit_mm=4.0, border_mm=0.0, crop=0.6, cx=0.0, cy=0.0, lights="ring", film_spec=1.0, tz=0.85, focus_on="auto")
 for kv in argv[2:]:
     k, v = kv.split("=", 1)
     P[k] = type(P[k])(v) if k in P else v
@@ -184,7 +184,7 @@ dirv = Vector((math.cos(el) * math.sin(az), -math.cos(el) * math.cos(az), math.s
 half = math.atan(18 / P["lens"] / P["aspect"])            # half-angle of the short (vertical) side, 36 mm sensor
 if BED:
     # look down into the pile from the top layer: the crop (fraction of the plot window's short side) fills the frame
-    T = Vector((P["cx"] * WW / 2, P["cy"] * WH / 2, float(V[:, 2].max()) * 0.85))
+    T = Vector((P["cx"] * WW / 2, P["cy"] * WH / 2, float(V[:, 2].max()) * P["tz"]))   # tz 0 + el < 0: from below, through the glass floor
     d = P["crop"] * min(WW, WH) / 2 / math.tan(half)
 else:
     T = Vector((0, 0, 0))
@@ -198,6 +198,7 @@ depths = d - (V - np.array(T)) @ np.array(dirv)
 if BED: depths = depths[depths > 0.3 * d]                    # films beside / behind the camera don't set the focus range
 lo, hi = np.percentile(depths, 2), np.percentile(depths, 98)
 cd.dof.focus_distance = float(lo + P["focus"] * (hi - lo))
+if P["focus_on"] == "target": cd.dof.focus_distance = float(d)   # exactly on the aim point (e.g. the glass floor)
 
 # ---------- lights: two softboxes (their reflections are the bubble-photo highlights) + a rim ----------
 def area(name, power, w, h, loc):
