@@ -18,7 +18,7 @@ argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 OBJ, OUT = argv[0], os.path.abspath(argv[1])
 P = dict(res=1600, samples=256, lens=100.0, fstop=2.8, focus=0.35, az=35.0, el=22.0, dist=3.2, film_min=100.0, film_max=450.0,
          border=0.012, bg=0.015, film="color", zoom=1.0, swell=0.8, fillet=1, voxel=0.25, smooth=4, key=60.0, rim=40.0, size_mm=30.0, light=0.5, look="Punchy", exposure=0.0, seed=3.0, outer_only=0, aspect=1.333,
-         frame="cluster", unit_mm=4.0, border_mm=0.0, crop=0.6, cx=0.0, cy=0.0)
+         frame="cluster", unit_mm=4.0, border_mm=0.0, crop=0.6, cx=0.0, cy=0.0, lights="ring", film_spec=1.0)
 for kv in argv[2:]:
     k, v = kv.split("=", 1)
     P[k] = type(P[k])(v) if k in P else v
@@ -71,6 +71,7 @@ def clear_film_material():
     N.clear()
     out = N.new("ShaderNodeOutputMaterial"); pr = N.new("ShaderNodeBsdfPrincipled")
     pr.inputs["Base Color"].default_value = (0, 0, 0, 1); pr.inputs["Roughness"].default_value = 0.0; pr.inputs["IOR"].default_value = 1.33
+    pr.inputs["Specular IOR Level"].default_value = 0.5 * P["film_spec"]   # < 1: films reflect less, borders carry the light
     tr = N.new("ShaderNodeBsdfTransparent"); add = N.new("ShaderNodeAddShader")
     L.new(tr.outputs[0], add.inputs[0]); L.new(pr.outputs[0], add.inputs[1]); L.new(add.outputs[0], out.inputs["Surface"])
     return m
@@ -207,7 +208,13 @@ def area(name, power, w, h, loc):
 
 right = Vector((math.cos(az), math.sin(az), 0)); up = Vector((0, 0, 1))
 s = P["light"]   # softbox size (x cluster radius): smaller = crisper window highlights
-if BED:
+if P["lights"] == "dark":
+    # dark-field: a ring of softboxes behind the foam, ~45 deg off the view axis and out of shot: borders glow, cells stay black
+    u = dirv.orthogonal().normalized(); v = dirv.cross(u)
+    for k in range(6):
+        a = math.radians(60 * k)
+        area("dark%d" % k, P["key"] * R * R, 1.2 * R * s, 1.2 * R * s, -dirv * 2.5 * R + (u * math.cos(a) + v * math.sin(a)) * 2.5 * R)
+elif BED:
     # low ring of softboxes: flat films mirror them away from the camera, round borders catch them (dark films, bright wires)
     for k in range(4):
         a = az + math.radians(45 + 90 * k); hor = Vector((math.cos(a), math.sin(a), 0))

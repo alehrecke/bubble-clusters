@@ -610,8 +610,20 @@ public static partial class Edition
         ffr(string.Format(ci, "-y -framerate {0} -i \"{1}\" -vf \"scale=800:-2\" -c:v libx264 -pix_fmt yuv420p -crf 29 -preset slow \"{2}\"", fps, Path.Combine(qdir, "%05d.png"), share));
         log(string.Format(ci, "sequence {0} frames ({1:F1} s); mp4 exit {2}, gif exit {3}", seq.Count, seq.Count / (double)fps, x1, x2));
         try { Directory.Delete(qdir, true); } catch { }   // seq/ is only copies of frames/ (2026-10-31 cleanup)
-        try { Directory.Delete(animCache, true); } catch { }
+        if (KeepAnimCache)
+        {
+            // --keepmeshes (2026-12-06): keep the foam-phase meshes for render/macro_anim.py; index = frame, mesh, bounds
+            var idx = new System.Text.StringBuilder();
+            for (int i = 0; i < frames.Count; i++)
+                if (frames[i].FoamFile != null)
+                    idx.AppendLine(string.Format(ci, "{0} {1} {2} {3} {4} {5} {6} {7}", i, Path.GetFileName(frames[i].FoamFile),
+                        frames[i].BMin.X, frames[i].BMin.Y, frames[i].BMin.Z, frames[i].BMax.X, frames[i].BMax.Y, frames[i].BMax.Z));
+            File.WriteAllText(Path.Combine(animCache, "index.txt"), idx.ToString());
+            log("kept foam meshes for the macro render: " + animCache);
+        }
+        else try { Directory.Delete(animCache, true); } catch { }
     }
+    public static bool KeepAnimCache;
 
     static double Smoothstep(double x) { x = Math.Max(0, Math.Min(1, x)); return x * x * (3 - 2 * x); }
 

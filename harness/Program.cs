@@ -561,6 +561,35 @@ public static class Program
             File.WriteAllText("graded.obj", FoamAnalysis.ToObj(s0.Mesh));
             return 0;
         }
+        if (cmd == "packed")
+        {
+            // harness packed [ballR 3.5] [baseR 0.55] [noise 0.3] [steps 3000] [seed 1] [triBudget 200000]
+            // A packed 3D foam for the macro renders (2026-12-06): blue-noise bubbles of similar, gently varying size
+            // (value noise, no attractor) filling a ball, solved; writes packed_<seed>.obj. Looks like a scoop of real foam.
+            double ballR = args.Length > 1 ? double.Parse(args[1], CI) : 3.5, baseR = args.Length > 2 ? double.Parse(args[2], CI) : 0.55;
+            double noise = args.Length > 3 ? double.Parse(args[3], CI) : 0.3;
+            int steps = args.Length > 4 ? int.Parse(args[4]) : 3000, seed = args.Length > 5 ? int.Parse(args[5]) : 1;
+            int budget = args.Length > 6 ? int.Parse(args[6]) : 200000;
+            var f = new SizeField { Noise = noise, NoiseScale = 2.5, Seed = seed, Min = 0.4, Max = 2.5 };
+            List<Vec3> c; List<double> r;
+            Seeding.Scatter(p => p.LengthSq <= ballR * ballR, new Vec3(-ballR, -ballR, -ballR), new Vec3(ballR, ballR, ballR), baseR, f, seed, 2000, out c, out r);
+            ClusterPacker.Pack(c, r, 1000, 0.01);
+            double h = Math.Max(r.Min() / 5, Math.Sqrt(r.Sum(x => 4 * Math.PI * x * x) / (0.433 * budget)));
+            Console.WriteLine(string.Format(CI, "packed: {0} bubbles, r {1:F2}..{2:F2}, cell {3:F3}", c.Count, r.Min(), r.Max(), h));
+            string info;
+            var s0 = new FoamSolver(MobiusMesher.Build(c, r, h, out info), new SolverSettings { Rearrange = true });
+            s0.SetTargetRadii(r);
+            Console.WriteLine(string.Format(CI, "  {0} tris", s0.Mesh.T.Count));
+            var sw = System.Diagnostics.Stopwatch.StartNew(); int rb = 0;
+            for (int i = 0; i < steps; i++)
+            {
+                s0.Step(); rb += s0.RearrangeLog.Count(l => l.Contains("rebuilt")); s0.RearrangeLog.Clear();
+                if ((i + 1) % 250 == 0) Console.WriteLine(string.Format(CI, "  step {0}: area {1:F3}, {2} rebuilds, {3:F0} s", i + 1, s0.Area, rb, sw.Elapsed.TotalSeconds));
+            }
+            foreach (var l in FoamAnalysis.Report(s0).Split('\n').Skip(1).Take(3)) Console.WriteLine("    " + l);
+            File.WriteAllText("packed_" + seed + ".obj", FoamAnalysis.ToObj(s0.Mesh));
+            return 0;
+        }
         if (cmd == "gravity")
         {
             // A small bubble stuck high on the flank of a dome on a plane. gravity <g> [stepsOn] [stepsOff]
