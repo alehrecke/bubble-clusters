@@ -161,6 +161,26 @@ Seed 3301 took ~50 min to solve (234k triangles); settle ended with 7 pinched bo
 -> `editions/studies/bedquad_<seeds>/a3_bedquad_<kind>_seeds<...>`. Each A5 quadrant is its own seed and solve with the full-sheet recipe
 (same count, layers and size range: a whole bed drawn at A5, not a crop), 8 mm margin per tile. The four solves run in parallel; foams saved
 per seed (`bed_<seed>.obj`, `window_<seed>.txt`). Solve time does not drop with --count (fixed 200k-triangle budget per bed).
+Each run folder gets a `run.log` (command line + every log line, 2026-12-07); the viewer shows it under the live 3D.
+
+Bed options added 2026-12-07:
+- `--start drop|settle|calibrate|both` (default drop). settle = soft-sphere settling of the dropped centres before meshing.
+  Probes on 4 seeds: settle was better on 3311, worse on 3312 and 3314, so it stays an option, not the default; calibrate was worse.
+- `--probe`: stop after the coarse relax and log rearrangements / area / pinched borders (A/B tests of starts, ~15-30 min per seed).
+- `--age k [--age-keep f]`: after the coarse relax, age the pile (gas diffusion, `SolverSettings.Coarsening = k`, ~0.0003) until a
+  fraction f of the bubbles (default 0.5) is left, then settle and refine. Small bubbles shrink and vanish, big ones grow: the size
+  spread of a real ageing foam instead of the drawn radius range. Folder suffix `_age<f>`.
+- Solver: after 3 refused rebuilds in a row, rearrangement now retries 1000 steps later (`SolverSettings.RearrangeRetryAfter`) instead
+  of giving up for good; refusals are printed in the bed log.
+
+Foam ageing in the solver core (`SolverSettings.Coarsening`, `OuterLeak`, `AgePopCells`): dV_i/dt = -k sum_j A_ij (p_i - p_j) over
+every film, using the solver's own pressures; a bubble that shrinks below ~1.5 edges is popped. Harness `age <outDir> [ballR baseR noise
+kappa maxSteps every seed budget leak]` writes frames in the macro_anim cache format; `editions/animations/age_1` = 142 -> 35 bubbles
+in 4450 steps (12 min), total gas held to 0.3%, final angles 120.00 / 109.31.
+
+Wet foam in the macro renders (`render/macro_render.py wet=0.03 drain=1 node_swell=0.7`): border radius from the liquid fraction
+(Plateau-border area C r^2, C = sqrt(3) - pi/2, solved so the borders hold `wet` x the gas volume) and drainage
+(1/r(z) = 1/r0 + drain z / lc^2, lc = 1.7 mm): fat borders low, thin high. Series: `editions/renders/wet_box_n100_3312/compare_wet.png`.
 
 More styles (More.cs, 2026-10-20; most need few pen lifts): Contour = contour (skin sliced by horizontal planes, nested
 families by tone), Thread = thread (stipple points walked nearest-neighbour into long lines), Froth = froth (circles packed by tone),
