@@ -17,7 +17,7 @@ from mathutils import Vector
 
 argv = sys.argv[sys.argv.index("--") + 1:]
 ADIR, OUT = os.path.abspath(argv[0]), os.path.abspath(argv[1])
-P = dict(every=2, res=1280, samples=96, fps=24, size_mm=30.0, lens=100.0, fstop=5.6, focus=0.5, orbit_frames=0, orbit_deg=360.0, az=35.0, el=22.0,
+P = dict(every=2, res=1280, samples=96, fps=24, size_mm=30.0, lens=100.0, fstop=5.6, focus=0.5, orbit_frames=0, orbit_deg=360.0, fill_cam=0.0, reuse_from="", orbit_rig=0.0, az=35.0, el=22.0,
          key=8.0, rim=40.0, light=1.0, film_min=100.0, film_max=450.0, border=0.004, seed=3.0, look="Punchy", exposure=0.0,
          bg=0.015, follow=1, loop=1, first=0, last=-1, aspect=1.333)
 for kv in argv[2:]:
@@ -136,10 +136,12 @@ def area(name, power, w, h, loc):
     LIGHTS.append((ob, Vector(loc), power, w, h))
 
 
-def place_lights(tgt, r):
+def place_lights(tgt, r, turn=0.0):
     k = r / R                                   # lights follow the growing cluster: same look at every size
+    from mathutils import Matrix
+    rot = Matrix.Rotation(turn, 3, "Z")         # orbit_rig: the light rig turns with the camera (0 = lights stay put)
     for ob, off, pw, w, h in LIGHTS:
-        ob.location = tgt + off * k; ob.data.energy = pw * k * k; ob.data.size = w * k; ob.data.size_y = h * k
+        ob.location = tgt + (rot @ off) * k; ob.rotation_euler = (-(rot @ off)).to_track_quat("-Z", "Y").to_euler(); ob.data.energy = pw * k * k; ob.data.size = w * k; ob.data.size_y = h * k
 
 
 right = Vector((math.cos(az), math.sin(az), 0)); up = Vector((0, 0, 1)); s = P["light"]
@@ -179,12 +181,34 @@ ker = np.exp(-np.linspace(-2, 2, 2 * k + 1) ** 2); ker /= ker.sum()
 pad = lambda a: np.concatenate([np.repeat(a[:1], k, 0), a, np.repeat(a[-1:], k, 0)])
 cs = np.stack([np.convolve(pad(cs[:, j]), ker, "valid") for j in range(3)], 1); rs = np.convolve(pad(rs), ker, "valid")
 
+# fill_cam > 0: a soft light riding just above-left of the camera, so borders stay lit when the orbit faces the main
+# lights (the back half of the orbit read dim without it)
+camfill = None
+if P["fill_cam"] > 0:
+    ld = bpy.data.lights.new("camfill", "AREA"); ld.shape = "DISK"
+    camfill = bpy.data.objects.new("camfill", ld); sc.collection.objects.link(camfill); camfill.visible_camera = False
+
+
+def place_camfill(dv, tgt, d, r):
+    if camfill is None: return
+    side = dv.cross(Vector((0, 0, 1))).normalized()
+    loc = tgt + dv * (d * 0.9) + side * (0.8 * r) + Vector((0, 0, 0.8 * r))
+    camfill.location = loc; camfill.rotation_euler = (tgt - loc).to_track_quat("-Z", "Y").to_euler()
+    camfill.data.size = 3.0 * r; camfill.data.energy = P["fill_cam"] * P["key"] * r * r * (d / R) ** 2 / 9
+
+
+import shutil
 t0 = time.time(); outs = []
 for i, (fi, fn, _, _) in enumerate(rows):
+    if P["reuse_from"]:
+        # formation frames already rendered (e.g. the overnight run): copy them, load only the last mesh for the orbit
+        fo = os.path.join(OUT, "frames", "f%04d.png" % i); shutil.copy(os.path.join(P["reuse_from"], "frames", "f%04d.png" % i), fo); outs.append(fo)
+        if i == len(rows) - 1: V, F = load(fn); Vs = set_frame(V, F); place_lights(Vector(cs[i].tolist()), rs[i])
+        continue
     V, F = load(fn)
     Vs = set_frame(V, F)
     d = rs[i] / math.tan(half) / 0.85
-    tgt = Vector(cs[i].tolist()); cam.location = tgt + dirv * d; place_lights(tgt, rs[i])
+    tgt = Vector(cs[i].tolist()); cam.location = tgt + dirv * d; place_lights(tgt, rs[i]); place_camfill(dirv, tgt, d, rs[i])
     dep = d - (Vs - cs[i]) @ np.array(dirv)
     lo, hi = np.percentile(dep, 2), np.percentile(dep, 98)
     cd.dof.focus_distance = float(lo + P["focus"] * (hi - lo))
@@ -199,7 +223,8 @@ for j in range(P["orbit_frames"]):
     a = az + math.radians(P["orbit_deg"]) * (j + 1) / P["orbit_frames"]
     dv = Vector((math.cos(el) * math.sin(a), -math.cos(el) * math.cos(a), math.sin(el)))
     d = rs[-1] / math.tan(half) / 0.85; tgt = Vector(cs[-1].tolist())
-    cam.location = tgt + dv * d; cam.rotation_euler = (-dv).to_track_quat("-Z", "Y").to_euler()
+    cam.location = tgt + dv * d; cam.rotation_euler = (-dv).to_track_quat("-Z", "Y").to_euler(); place_camfill(dv, tgt, d, rs[-1])
+    place_lights(tgt, rs[-1], P["orbit_rig"] * (a - az))   # orbit_rig 1: lights ride with the camera, 0.5: half as fast
     dep = d - (Vs - cs[-1]) @ np.array(dv); lo, hi = np.percentile(dep, 2), np.percentile(dep, 98)
     cd.dof.focus_distance = float(lo + P["focus"] * (hi - lo))
     fo = os.path.join(OUT, "frames", "f%04d.png" % (n0 + j)); sc.render.filepath = fo

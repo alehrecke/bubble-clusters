@@ -590,6 +590,52 @@ public static class Program
             File.WriteAllText("packed_" + seed + ".obj", FoamAnalysis.ToObj(s0.Mesh));
             return 0;
         }
+        if (cmd == "cull")
+        {
+            // harness cull [ballR 4.5] [baseR 0.5] [cullR 0.6] [rounds 3] [seed 1] [triBudget 250000]
+            // Interior foam for macro close-ups (2026-12-06): a big blue-noise cluster, small bubbles inside growing to
+            // large ones outside (point attractor at the centre), relaxed with Gather on so it packs tight; then the
+            // large outer bubbles are popped (a bubble with outer film pops into outside air; its walls become its
+            // neighbours' outer films) and the foam re-settles, `rounds` times. Writes cull_<seed>.obj (+ _gathered).
+            double ballR = args.Length > 1 ? double.Parse(args[1], CI) : 4.5, baseR = args.Length > 2 ? double.Parse(args[2], CI) : 0.5;
+            double cullR = args.Length > 3 ? double.Parse(args[3], CI) : 0.6;
+            int rounds = args.Length > 4 ? int.Parse(args[4]) : 3, seed = args.Length > 5 ? int.Parse(args[5]) : 1;
+            int budget = args.Length > 6 ? int.Parse(args[6]) : 250000;
+            var f = new SizeField { Near = 0.6, Far = 1.8, Falloff = ballR, Noise = 0.2, NoiseScale = 2.5, Seed = seed, Min = 0.3, Max = 3 };
+            f.Points.Add(Vec3.Zero);
+            List<Vec3> c; List<double> r;
+            Seeding.Scatter(p => p.LengthSq <= ballR * ballR, new Vec3(-ballR, -ballR, -ballR), new Vec3(ballR, ballR, ballR), baseR, f, seed, 3000, out c, out r);
+            ClusterPacker.Pack(c, r, 1000, 0.01);
+            double h = Math.Max(r.Min() / 5, Math.Sqrt(r.Sum(x => 4 * Math.PI * x * x) / (0.433 * budget)));
+            Console.WriteLine(string.Format(CI, "cull: {0} bubbles, r {1:F2}..{2:F2} (cull outer > {3:F2}), cell {4:F3}", c.Count, r.Min(), r.Max(), cullR, h));
+            string info;
+            var s0 = new FoamSolver(MobiusMesher.Build(c, r, h, out info), new SolverSettings { Rearrange = true, Gather = 0.3, GatherTo = Vec3.Zero });
+            s0.SetTargetRadii(r);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            Action<int, string> run = (n, what) =>
+            {
+                int rb = 0;
+                for (int i = 0; i < n; i++) { s0.Step(); rb += s0.RearrangeLog.Count(l => l.Contains("rebuilt")); s0.RearrangeLog.Clear(); }
+                Console.WriteLine(string.Format(CI, "  {0}: {1} steps, {2} rebuilds, area {3:F3}, {4} tris, {5:F0} s", what, n, rb, s0.Area, s0.Mesh.T.Count, sw.Elapsed.TotalSeconds));
+            };
+            run(2000, "gathered relax");
+            s0.S.Gather = 0; run(600, "gather off");
+            File.WriteAllText("cull_" + seed + "_gathered.obj", FoamAnalysis.ToObj(s0.Mesh));
+            for (int round = 1; round <= rounds; round++)
+            {
+                var outer = new HashSet<int>();
+                foreach (var t in s0.Mesh.T) { if (t.Neg == 0 && t.Pos > 0) outer.Add(t.Pos); if (t.Pos == 0 && t.Neg > 0) outer.Add(t.Neg); }
+                var pop = outer.Where(k => k - 1 < r.Count && r[k - 1] > cullR && !s0.IsDead(k)).ToList();
+                if (pop.Count == 0) { Console.WriteLine("  round " + round + ": no large outer bubbles left"); break; }
+                foreach (int k in pop) s0.RequestPop(k);
+                int guard = 0; while (s0.PendingPops > 0 && guard++ < 5000) { s0.Step(); s0.RearrangeLog.Clear(); }
+                run(800, "round " + round + ": popped " + pop.Count + " of " + outer.Count + " outer bubbles");
+            }
+            run(1000, "final relax");
+            foreach (var l in FoamAnalysis.Report(s0).Split('\n').Skip(1).Take(3)) Console.WriteLine("    " + l);
+            File.WriteAllText("cull_" + seed + ".obj", FoamAnalysis.ToObj(s0.Mesh));
+            return 0;
+        }
         if (cmd == "gravity")
         {
             // A small bubble stuck high on the flank of a dome on a plane. gravity <g> [stepsOn] [stepsOff]
