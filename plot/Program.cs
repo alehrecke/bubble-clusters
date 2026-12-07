@@ -274,7 +274,7 @@ public static class Program
                 string qdir = Path.Combine(studyRoot, (args.Contains("--box") ? "boxquad_" : "bedquad_") + (qdraft ? qseeds.First() + "-" + qseeds.Last() + "_draft" : string.Join("-", qseeds))
                     + (opt("rmax", null) != null ? "_n" + opt("count", "120") + "_r" + opt("rmax", null) : "")
                     + (opt("coarse", null) != null ? "_c" + opt("coarse", null) : "")
-                    + (opt("start", null) != null ? "_start-" + opt("start", null) : "") + (args.Contains("--probe") ? "_probe" : ""));   // size / coarse variants get their own folder
+                    + (opt("start", null) != null ? "_start-" + opt("start", null) : "") + (args.Contains("--probe") ? "_probe" : "") + (opt("age", null) != null ? "_age" + opt("age-keep", "0.5") : ""));   // size / coarse variants get their own folder
                 Directory.CreateDirectory(qdir);
                 {
                     // run.log in the run folder (2026-12-07): the command line + every log line, so a result keeps the settings
@@ -290,7 +290,7 @@ public static class Program
                     int sd = qseeds[k];
                     if (args.Contains("--watch")) Edition.Watcher = Watch.For(qdir, sd);   // live viewer snapshots (viewer/server.py)
                     var qe = settings(sd); qe.SheetW = A3W / 2; qe.SheetH = A3H / 2;
-                    var qb = new BedSettings { Count = int.Parse(opt("count", "120")), Layers = double.Parse(opt("layers", "3"), CI), Margin = qm, Draft = qdraft, Box = args.Contains("--box"), Inset = double.Parse(opt("inset", "0.6"), CI), Coarse = double.Parse(opt("coarse", "2"), CI), Probe = args.Contains("--probe") };
+                    var qb = new BedSettings { Count = int.Parse(opt("count", "120")), Layers = double.Parse(opt("layers", "3"), CI), Margin = qm, Draft = qdraft, Box = args.Contains("--box"), Inset = double.Parse(opt("inset", "0.6"), CI), Coarse = double.Parse(opt("coarse", "2"), CI), Probe = args.Contains("--probe"), Age = double.Parse(opt("age", "0"), CI), AgeKeep = double.Parse(opt("age-keep", "0.5"), CI) };
                     string qstart = opt("start", "drop");
                     qb.StartSettle = qstart == "settle" || qstart == "both"; qb.StartCalibrate = qstart == "calibrate" || qstart == "both";
                     if (opt("rmin", null) != null) qb.RMin = double.Parse(opt("rmin", null), CI);

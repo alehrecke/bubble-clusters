@@ -20,6 +20,9 @@ public class SolverSettings
     public bool Rearrange = true;
     public int RearrangeEvery = 25;  // steps between checks
     public int RearrangeCooldown = 75; // steps after a rebuild before checking again
+    // After 3 refused rebuilds in a row the solver stops trying; it tries again this many steps after the last refusal
+    // (2026-12-07: bed seed 3313 gave up in its first steps and kept 73 pinched borders for 2000 steps). 0 = never retry.
+    public int RearrangeRetryAfter = 1000;
     public int RearrangeWarmup = 100; // no checks before this step: bubbles are still inflating to their volumes, fits fail
     public double PinchAngle = 25;   // degrees: mean smallest film angle along a border that counts as pinched
     public double ShortBorder = 0.5; // border between two nodes shorter than this x edge length → rebuild
@@ -116,7 +119,7 @@ public class FoamSolver
     public HostSurface Host;         // optional solid the bubbles rest on (see HostSurface); set before stepping
     public int Rearrangements;
     public List<string> RearrangeLog = new List<string>();  // newest last; read and clear by the caller
-    int lastRearrangeStep = -1000000, failedRebuilds;
+    int lastRearrangeStep = -1000000, failedRebuilds, lastFailStep;
     public double TargetEdge { get { return S.EdgeLength > 0 ? S.EdgeLength : lockedEdge; } }
     public List<long> BorderEdges = new List<long>();
     public List<int> Nodes = new List<int>();
@@ -930,6 +933,11 @@ public class FoamSolver
     void CheckRearrange()
     {
         if (pendingJob != null || Steps < S.RearrangeWarmup) return;
+        if (failedRebuilds >= 3 && S.RearrangeRetryAfter > 0 && Steps - lastFailStep >= S.RearrangeRetryAfter)
+        {
+            failedRebuilds = 0;
+            RearrangeLog.Add("step " + Steps + ": rearrangement retrying after 3 refused rebuilds");
+        }
         if (Steps - lastRearrangeStep < S.RearrangeCooldown || failedRebuilds >= 3) return;
         // While bubbles re-inflate, border events wait (fits fail on half-inflated bubbles), but new
         // contacts are still checked: an inflating or gathered bubble would otherwise pass straight
@@ -1019,7 +1027,7 @@ public class FoamSolver
                 }
                 else { addRetries = 0; retry = "; add dropped after 3 tries"; }
             }
-            else failedRebuilds++;
+            else { failedRebuilds++; lastFailStep = Steps; }
             RearrangeLog.Add("step " + job.Step + ": " + job.What + " -> rebuild refused: " + job.Fail + when + retry);
             return;
         }

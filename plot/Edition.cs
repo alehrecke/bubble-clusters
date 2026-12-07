@@ -104,6 +104,7 @@ public static partial class Edition
         return s;
     }
 
+    [ThreadStatic] static int relaxNotes;   // refusals printed per thread (beds solve in parallel), capped
     static void Relax(FoamSolver s, Action<string> log, int minSteps = 600)
     {
         double last = double.MaxValue;
@@ -111,6 +112,8 @@ public static partial class Edition
         for (int block = 0; block < 40; block++)
         {
             for (int i = 0; i < 200; i++) s.Step();
+            foreach (var l in s.RearrangeLog)
+                if ((l.Contains("refused") || l.Contains("retrying")) && relaxNotes++ < 30) log("    " + l);
             s.RearrangeLog.Clear();
             Snap(s, "relax");
             if (s.Steps - start > minSteps && Math.Abs(last - s.Area) < 1e-4 * s.Area && !s.RebuildPending) break;

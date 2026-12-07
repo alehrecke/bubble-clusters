@@ -26,7 +26,11 @@ public class BedSettings
     // packing spacing (0.9 (r1 + r2)) with gravity onto the bed; Calibrate = shift each bubble's cell
     // boundary before meshing so every cell starts at its target volume (no inflation phase). --start drop|settle|calibrate|both
     public bool StartSettle, StartCalibrate;
-    public bool Probe;                   // --probe: stop after the coarse relax (no settle passes, no refine): quick A/B of starts
+    public bool Probe;
+    // --age k [--age-keep f] (2026-12-07): after the coarse relax, age the pile (gas diffusion, SolverSettings.Coarsening = k)
+    // until a fraction f of the bubbles is left, then settle. Gives the size spread a real ageing foam has instead of the
+    // drawn radius range. 0 = off.
+    public double Age = 0, AgeKeep = 0.5;                   // --probe: stop after the coarse relax (no settle passes, no refine): quick A/B of starts
     public double Coarse = 2;   // default since 2026-12-07 (bed 3311: 57 min clean vs 2 h 4 min pinched); --coarse 1 = old single-resolution solve
     public bool Box;                     // --box: an open glass box (floor + 4 walls) = the window + Inset per side; walls cropped out
     public double Inset = 0.6;           // box margin outside the window, x RMax                   // --draft: coarse mesh, short relax, no settle pass (composition preview)
@@ -112,15 +116,34 @@ public static partial class Edition
                 Snap(s, "settled (probe)");
                 return s;
             }
+            if (b.Age > 0)
+            {
+                var swa = System.Diagnostics.Stopwatch.StartNew();
+                int alive0 = n - s.DeadBubbles.Count, keep = Math.Max(4, (int)Math.Round(b.AgeKeep * alive0));
+                s.S.Coarsening = b.Age;
+                int st0 = s.Steps;
+                while (s.Mesh.BubbleCount - s.DeadBubbles.Count > keep && s.Steps - st0 < 20000)
+                {
+                    for (int i = 0; i < 200; i++) s.Step();
+                    s.RearrangeLog.Clear();
+                    Snap(s, "ageing");
+                }
+                s.S.Coarsening = 0;
+                log(string.Format(CI, "  aged: {0} -> {1} bubbles in {2} steps ({3:F0} s)", alive0, s.Mesh.BubbleCount - s.DeadBubbles.Count, s.Steps - st0, swa.Elapsed.TotalSeconds));
+                Relax(s, log, 400);
+            }
             Settle(s, log, "coarse");
             log(string.Format(CI, "  coarse phase done in {0:F0} s ({1} steps, {2} rearrangements)", sw.Elapsed.TotalSeconds, s.Steps, s.Rearrangements));
             // Refine: split the coarse mesh's edges down to the normal size (no rebuild: same films, same topology), then a
             // fresh solver at the fine size; volumes snap back through its Newton correction.
             sw.Restart();
             var fine = s.Mesh.Clone();
-            var res = Remesher.Run(fine, h, 3, MobiusMesher.SizeScale(r, h, new SolverSettings().EdgesPerRadius));
+            // targets from the coarse solver's volumes (same as r unless the pile was aged; dead bubbles -> 0)
+            var rNow = new List<double>();
+            for (int k = 1; k <= n; k++) rNow.Add(s.IsDead(k) ? 0 : Math.Pow(3 * Math.Max(0, s.TargetVolume[k]) / (4 * Math.PI), 1.0 / 3));
+            var res = Remesher.Run(fine, h, 3, MobiusMesher.SizeScale(rNow, h, new SolverSettings().EdgesPerRadius));
             var s2 = new FoamSolver(fine, new SolverSettings { Rearrange = true }) { Host = plane };
-            s2.SetTargetRadii(r);
+            s2.SetTargetRadii(rNow);
             s2.Prof = s.Prof; s2.RebuildProf = s.RebuildProf;   // one profile for the whole solve
             s2.Prof.Add("refine", sw.Elapsed.TotalSeconds);
             log(string.Format(CI, "  refined: {0} -> {1} triangles ({2} splits, {3} collapses, {4} flips) in {5:F1} s",
