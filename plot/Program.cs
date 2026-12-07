@@ -276,6 +276,13 @@ public static class Program
                     + (opt("coarse", null) != null ? "_c" + opt("coarse", null) : "")
                     + (opt("start", null) != null ? "_start-" + opt("start", null) : "") + (args.Contains("--probe") ? "_probe" : ""));   // size / coarse variants get their own folder
                 Directory.CreateDirectory(qdir);
+                {
+                    // run.log in the run folder (2026-12-07): the command line + every log line, so a result keeps the settings
+                    // that made it; the viewer shows it next to the live 3D.
+                    var prevLog = log; string runLog = Path.Combine(qdir, "run.log"); var logLock = new object();
+                    File.AppendAllText(runLog, string.Format(CI, "# {0:yyyy-MM-dd HH:mm} bubbleplot {1}\n", DateTime.Now, string.Join(" ", args)));
+                    log = m => { prevLog(m); lock (logLock) { try { File.AppendAllText(runLog, string.Format(CI, "{0:HH:mm:ss} {1}\n", DateTime.Now, m)); } catch (IOException) { } } };
+                }
                 var beds = new (EditionSettings e, BedSettings b, FoamSolver s)[qseeds.Count];
                 var qpar = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = int.Parse(opt("jobs", "4"), CI) };   // --jobs: solves at once
                 System.Threading.Tasks.Parallel.For(0, qseeds.Count, qpar, k =>

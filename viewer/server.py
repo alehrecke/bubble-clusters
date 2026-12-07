@@ -62,10 +62,16 @@ def runs():
             pngs = sorted(f for f in os.listdir(d) if f.lower().endswith(".png"))
             fbd = os.path.join(d, "feedback")
             nfb = len([f for f in os.listdir(fbd) if f.endswith(".json")]) if os.path.isdir(fbd) else 0
+            logp = os.path.join(d, "run.log")
+            runlog = []
+            if os.path.exists(logp):
+                try:
+                    with open(logp, encoding="utf8", errors="replace") as fh: runlog = fh.read().splitlines()[-60:]
+                except OSError: pass
             if not watch and not pngs: continue
             mt = max([os.path.getmtime(d)] + [w["mtime"] for w in watch] + [os.path.getmtime(os.path.join(d, p)) for p in pngs])
             out.append(dict(run=f"{g}/{name}", group=g, name=name, mtime=mt, watch=watch,
-                            images=[f"{g}/{name}/{p}" for p in pngs], feedback=nfb))
+                            images=[f"{g}/{name}/{p}" for p in pngs], feedback=nfb, log=runlog))
     out.sort(key=lambda r: -r["mtime"])
     return out
 

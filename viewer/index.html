@@ -50,6 +50,9 @@
   #msg { margin-top:6px; color:var(--mute); }
   .past { border-top:1px solid var(--line); padding:4px 0; }
   .empty { padding:40px; color:var(--mute); }
+  #runlog { margin:8px 12px 16px; }
+  #runlog summary { cursor:pointer; color:var(--mute); }
+  #runlog pre { font-size:11px; line-height:1.4; white-space:pre-wrap; background:#fffdf8; border:1px solid var(--line); padding:8px; max-height:320px; overflow:auto; }
   #compare { padding:12px 16px; overflow:auto; height:100%; box-sizing:border-box; }
   #compare table { border-collapse:collapse; width:100%; font-size:12px; }
   #compare th { text-align:left; font-weight:600; color:var(--mute); border-bottom:1px solid var(--line); padding:4px 8px; white-space:nowrap; }
@@ -71,7 +74,7 @@
     <span id="title"></span>
   </div>
   <div id="view">
-    <div id="live"><div id="grid"></div></div>
+    <div id="live"><div id="grid"></div><details id="runlog"><summary>run log</summary><pre></pre></details></div>
     <div id="compare" hidden></div>
     <div id="sketch" hidden>
       <div id="stage"><div id="stack"><img id="img" alt=""><canvas id="ink"></canvas></div></div>
@@ -139,6 +142,8 @@ function setTab(t) {
 // ---------- live 3D: plain canvas, drag = orbit, wheel = zoom, double-click = reset ----------
 async function refreshLive() {
   if (!RUN) return;
+  const rl = $('#runlog'); rl.hidden = !(RUN.log && RUN.log.length);
+  if (RUN.log && RUN.log.length) { const pre = rl.querySelector('pre'), txt = RUN.log.join('\n'); if (pre.textContent !== txt) { pre.textContent = txt; pre.scrollTop = pre.scrollHeight; } }
   if (!RUN.watch.length) { $('#grid').innerHTML = '<div class="empty">No watch snapshots in this run. Solve with <b>--watch</b>, e.g.<br>bubbleplot bed --quad --draft --watch --seeds 3401-3408</div>'; return; }
   for (const w of RUN.watch) {
     let c = cells[w.file];
