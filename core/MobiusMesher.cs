@@ -32,6 +32,9 @@ public static class MobiusMesher
     public static Action<string, FoamMesh> Debug;
     // Per-stage timing hook (Rearranger's rebuild timing). ThreadStatic: rebuilds run on a background thread.
     [ThreadStatic] public static Action<string> StageTimer;
+    // Threads for the grid sampling + chop (2026-12-06). 1 = the old serial loop. The result is identical either
+    // way: slabs are chopped into their own welders and merged in scan order (same vertex numbering).
+    public static int Threads = Environment.ProcessorCount;
 
     public static FoamMesh Build(IList<Vec3> centers, IList<double> radii, double h, out string info, HostSurface host = null)
     {
@@ -116,7 +119,9 @@ public static class MobiusMesher
         int nn = nx * ny * nz;
         var owner = new int[nn];
         var lead = new double[nn];
-        for (int k = 0; k < nz; k++)
+        var popt = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Threads) };
+        System.Threading.Tasks.Parallel.For(0, nz, popt, k =>
+        {
             for (int j = 0; j < ny; j++)
                 for (int i = 0; i < nx; i++)
                 {
@@ -132,17 +137,26 @@ public static class MobiusMesher
                     owner[id] = best;
                     lead[id] = bg - second;
                 }
+        });
 
         var weld = new Welder(h * 1e-7);
+        var nodeG = new double[nn][];   // per grid node, filled on first use (threads may fill one twice: same values)
+        int layers = nz - 1;
+        int nslab = Math.Max(1, Math.Min(layers, Threads <= 1 ? 1 : 4 * Threads));
+        var slabWeld = new Welder[nslab];
+        var slabMesh = new FoamMesh[nslab];
+        System.Threading.Tasks.Parallel.For(0, nslab, popt, sl =>
+        {
+        var sweld = slabWeld[sl] = new Welder(h * 1e-7);
+        var smesh = slabMesh[sl] = new FoamMesh();
         var corner = new Vec3[8];
         var near = new List<int>[8];
         var allG = new double[8][];
         for (int c = 0; c < 8; c++) { near[c] = new List<int>(4); allG[c] = new double[np + 1]; }
-        var nodeG = new double[nn][];   // per grid node, filled on first use
         var tp = new Vec3[4];
         var phases = new List<int>(6);
-
-        for (int k = 0; k < nz - 1; k++)
+        int k0 = (int)((long)layers * sl / nslab), k1 = (int)((long)layers * (sl + 1) / nslab);
+        for (int k = k0; k < k1; k++)
             for (int j = 0; j < ny - 1; j++)
                 for (int i = 0; i < nx - 1; i++)
                 {
@@ -186,9 +200,18 @@ public static class MobiusMesher
                             cg[v] = new double[phases.Count];
                             for (int q = 0; q < phases.Count; q++) cg[v][q] = allG[tet[v]][phases[q]];
                         }
-                        ChopTet(tp, cg, phases, weld, mesh);
+                        ChopTet(tp, cg, phases, sweld, smesh);
                     }
                 }
+        });
+        // Merge in scan order: a point first met in slab s gets its global id when slab s is merged, as in the serial scan.
+        for (int sl = 0; sl < nslab; sl++)
+        {
+            var pts = slabWeld[sl].Points;
+            var map = new int[pts.Count];
+            for (int q = 0; q < pts.Count; q++) map[q] = weld.Get(pts[q]);
+            foreach (var tr in slabMesh[sl].T) mesh.T.Add(new FoamTri(map[tr.A], map[tr.B], map[tr.C], tr.Neg, tr.Pos));
+        }
 
         mesh.V = weld.Points;
         int soup = mesh.T.Count;

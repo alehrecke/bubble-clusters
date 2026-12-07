@@ -16,6 +16,15 @@ using System.Linq;
 // ~5 s rebuild.
 public static class Remesher
 {
+    // Profiling (2026-12-06): accumulated stopwatch ticks per part, across threads. Read via ProfReport(); reset with ProfReset().
+    static long ticksSize, ticksTopo, ticksSizeSweeps, callsSize, ticksSplit, ticksCollapse, ticksFlip;
+    public static void ProfReset() { ticksSize = ticksTopo = ticksSizeSweeps = callsSize = ticksSplit = ticksCollapse = ticksFlip = 0; }
+    public static string ProfReport()
+    {
+        double f = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        return string.Format(System.Globalization.CultureInfo.InvariantCulture, "SizeField {0:F0} ms ({1} calls, {2:F1} sweeps avg), Topo build {3:F0} ms; split {4:F0}, collapse {5:F0}, flip {6:F0} ms (incl. their SizeField/Topo)",
+            ticksSize * f, callsSize, callsSize > 0 ? (double)ticksSizeSweeps / callsSize : 0, ticksTopo * f, ticksSplit * f, ticksCollapse * f, ticksFlip * f);
+    }
     public class Result { public int Splits, Collapses, Flips; }
 
     // Vertex -> live triangle table over a FoamMesh, kept current by the operations below.
@@ -31,6 +40,7 @@ public static class Remesher
         {
             M = m;
             Size = new List<double>(SizeField(m, regionScale, L));
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             VT = new List<List<int>>(m.V.Count + 64);
             for (int v = 0; v < m.V.Count; v++) VT.Add(new List<int>(7));
             Dead = new List<bool>(m.T.Count + 64);
@@ -40,6 +50,7 @@ public static class Remesher
                 VT[t.A].Add(i); VT[t.B].Add(i); VT[t.C].Add(i);
                 Dead.Add(false);
             }
+            System.Threading.Interlocked.Add(ref ticksTopo, System.Diagnostics.Stopwatch.GetTimestamp() - t0);
         }
 
         public int AddVertex(Vec3 p, double size) { M.V.Add(p); VT.Add(new List<int>(7)); Size.Add(size); return M.V.Count - 1; }
@@ -191,6 +202,8 @@ public static class Remesher
         int nv = m.V.Count;
         var s = new double[nv];
         if (sc == null) { for (int v = 0; v < nv; v++) s[v] = 1; return s; }
+        long tsf = System.Diagnostics.Stopwatch.GetTimestamp();
+        System.Threading.Interlocked.Increment(ref callsSize);
         for (int v = 0; v < nv; v++) s[v] = double.MaxValue;
         foreach (var t in m.T)
         {
@@ -220,8 +233,10 @@ public static class Remesher
                 if (s[a] > s[b] + d) { s[a] = s[b] + d; changed = true; }
                 else if (s[b] > s[a] + d) { s[b] = s[a] + d; changed = true; }
             }
+            System.Threading.Interlocked.Increment(ref ticksSizeSweeps);
             if (!changed) break;
         }
+        System.Threading.Interlocked.Add(ref ticksSize, System.Diagnostics.Stopwatch.GetTimestamp() - tsf);
         return s;
     }
 
@@ -245,6 +260,12 @@ public static class Remesher
     public static int SplitChords(FoamMesh m) { return SplitLong(m, double.MaxValue, true); }
 
     public static int SplitLong(FoamMesh m, double maxLen, bool chords = false, double[] scale = null, int maxPasses = 6)
+    {
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { return SplitLongImpl(m, maxLen, chords, scale, maxPasses); }
+        finally { System.Threading.Interlocked.Add(ref ticksSplit, System.Diagnostics.Stopwatch.GetTimestamp() - t0); }
+    }
+    static int SplitLongImpl(FoamMesh m, double maxLen, bool chords, double[] scale, int maxPasses)
     {
         var tp = new Topo(m, scale, maxLen < double.MaxValue ? maxLen * 0.75 : 1);
         var tris = new List<int>(4);
@@ -311,6 +332,12 @@ public static class Remesher
     static bool IsEdge(int p, int q, int a, int b) { return (p == a && q == b) || (p == b && q == a); }
 
     public static int CollapseShort(FoamMesh m, double minLen, double maxLen, double[] scale = null, int maxPasses = 6)
+    {
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { return CollapseShortImpl(m, minLen, maxLen, scale, maxPasses); }
+        finally { System.Threading.Interlocked.Add(ref ticksCollapse, System.Diagnostics.Stopwatch.GetTimestamp() - t0); }
+    }
+    static int CollapseShortImpl(FoamMesh m, double minLen, double maxLen, double[] scale, int maxPasses)
     {
         var tp = new Topo(m, scale, maxLen * 0.75);
         var etris = new List<int>(4);
@@ -445,6 +472,12 @@ public static class Remesher
     // Flip interior film edges (exactly two triangles of the same film) when the sum of the
     // opposite angles exceeds 180 degrees (Delaunay criterion), if the result doesn't fold.
     public static int FlipDelaunay(FoamMesh m, int maxPasses = 4)
+    {
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { return FlipDelaunayImpl(m, maxPasses); }
+        finally { System.Threading.Interlocked.Add(ref ticksFlip, System.Diagnostics.Stopwatch.GetTimestamp() - t0); }
+    }
+    static int FlipDelaunayImpl(FoamMesh m, int maxPasses)
     {
         var tp = new Topo(m);
         var tris = new List<int>(4);

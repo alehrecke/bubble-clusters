@@ -174,12 +174,18 @@ public static partial class Edition
         for (int round = 0; round < 6 && !st.Settled; round++)
         {
             log("  settle round " + (round + 1) + ": " + st + " -> forced rearrangement");
+            long t0 = SolverProfile.Now();
             s.ForceRearrange("settle: " + st.PinchedBorders + " pinched borders");
+            s.Prof.Lap("settle rebuild", t0);
             s.RearrangeLog.Clear();
             Relax(s, log, 400);
+            t0 = SolverProfile.Now();
             st = MeasureStress(s);
+            s.Prof.Lap("stress check", t0);
         }
         log("  settle: " + (st.Settled ? "clean (" + st + ")" : "still pinched (" + st + ")"));
+        log("  profile (" + s.Steps + " steps): " + s.Prof.Report());
+        log("  inside rebuilds: " + s.RebuildProf.Report());
         Snap(s, st.Settled ? "settled" : "settled (pinched)");
         return st;
     }

@@ -1399,6 +1399,9 @@ public static class MobiusMesher
     public static Action<string, FoamMesh> Debug;
     // Per-stage timing hook (Rearranger's rebuild timing). ThreadStatic: rebuilds run on a background thread.
     [ThreadStatic] public static Action<string> StageTimer;
+    // Threads for the grid sampling + chop (2026-12-06). 1 = the old serial loop. The result is identical either
+    // way: slabs are chopped into their own welders and merged in scan order (same vertex numbering).
+    public static int Threads = Environment.ProcessorCount;
 
     public static FoamMesh Build(IList<Vec3> centers, IList<double> radii, double h, out string info, HostSurface host = null)
     {
@@ -1483,7 +1486,9 @@ public static class MobiusMesher
         int nn = nx * ny * nz;
         var owner = new int[nn];
         var lead = new double[nn];
-        for (int k = 0; k < nz; k++)
+        var popt = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Threads) };
+        System.Threading.Tasks.Parallel.For(0, nz, popt, k =>
+        {
             for (int j = 0; j < ny; j++)
                 for (int i = 0; i < nx; i++)
                 {
@@ -1499,17 +1504,26 @@ public static class MobiusMesher
                     owner[id] = best;
                     lead[id] = bg - second;
                 }
+        });
 
         var weld = new Welder(h * 1e-7);
+        var nodeG = new double[nn][];   // per grid node, filled on first use (threads may fill one twice: same values)
+        int layers = nz - 1;
+        int nslab = Math.Max(1, Math.Min(layers, Threads <= 1 ? 1 : 4 * Threads));
+        var slabWeld = new Welder[nslab];
+        var slabMesh = new FoamMesh[nslab];
+        System.Threading.Tasks.Parallel.For(0, nslab, popt, sl =>
+        {
+        var sweld = slabWeld[sl] = new Welder(h * 1e-7);
+        var smesh = slabMesh[sl] = new FoamMesh();
         var corner = new Vec3[8];
         var near = new List<int>[8];
         var allG = new double[8][];
         for (int c = 0; c < 8; c++) { near[c] = new List<int>(4); allG[c] = new double[np + 1]; }
-        var nodeG = new double[nn][];   // per grid node, filled on first use
         var tp = new Vec3[4];
         var phases = new List<int>(6);
-
-        for (int k = 0; k < nz - 1; k++)
+        int k0 = (int)((long)layers * sl / nslab), k1 = (int)((long)layers * (sl + 1) / nslab);
+        for (int k = k0; k < k1; k++)
             for (int j = 0; j < ny - 1; j++)
                 for (int i = 0; i < nx - 1; i++)
                 {
@@ -1553,9 +1567,18 @@ public static class MobiusMesher
                             cg[v] = new double[phases.Count];
                             for (int q = 0; q < phases.Count; q++) cg[v][q] = allG[tet[v]][phases[q]];
                         }
-                        ChopTet(tp, cg, phases, weld, mesh);
+                        ChopTet(tp, cg, phases, sweld, smesh);
                     }
                 }
+        });
+        // Merge in scan order: a point first met in slab s gets its global id when slab s is merged, as in the serial scan.
+        for (int sl = 0; sl < nslab; sl++)
+        {
+            var pts = slabWeld[sl].Points;
+            var map = new int[pts.Count];
+            for (int q = 0; q < pts.Count; q++) map[q] = weld.Get(pts[q]);
+            foreach (var tr in slabMesh[sl].T) mesh.T.Add(new FoamTri(map[tr.A], map[tr.B], map[tr.C], tr.Neg, tr.Pos));
+        }
 
         mesh.V = weld.Points;
         int soup = mesh.T.Count;
@@ -1750,6 +1773,15 @@ public static class MobiusMesher
 // ~5 s rebuild.
 public static class Remesher
 {
+    // Profiling (2026-12-06): accumulated stopwatch ticks per part, across threads. Read via ProfReport(); reset with ProfReset().
+    static long ticksSize, ticksTopo, ticksSizeSweeps, callsSize, ticksSplit, ticksCollapse, ticksFlip;
+    public static void ProfReset() { ticksSize = ticksTopo = ticksSizeSweeps = callsSize = ticksSplit = ticksCollapse = ticksFlip = 0; }
+    public static string ProfReport()
+    {
+        double f = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        return string.Format(System.Globalization.CultureInfo.InvariantCulture, "SizeField {0:F0} ms ({1} calls, {2:F1} sweeps avg), Topo build {3:F0} ms; split {4:F0}, collapse {5:F0}, flip {6:F0} ms (incl. their SizeField/Topo)",
+            ticksSize * f, callsSize, callsSize > 0 ? (double)ticksSizeSweeps / callsSize : 0, ticksTopo * f, ticksSplit * f, ticksCollapse * f, ticksFlip * f);
+    }
     public class Result { public int Splits, Collapses, Flips; }
 
     // Vertex -> live triangle table over a FoamMesh, kept current by the operations below.
@@ -1765,6 +1797,7 @@ public static class Remesher
         {
             M = m;
             Size = new List<double>(SizeField(m, regionScale, L));
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             VT = new List<List<int>>(m.V.Count + 64);
             for (int v = 0; v < m.V.Count; v++) VT.Add(new List<int>(7));
             Dead = new List<bool>(m.T.Count + 64);
@@ -1774,6 +1807,7 @@ public static class Remesher
                 VT[t.A].Add(i); VT[t.B].Add(i); VT[t.C].Add(i);
                 Dead.Add(false);
             }
+            System.Threading.Interlocked.Add(ref ticksTopo, System.Diagnostics.Stopwatch.GetTimestamp() - t0);
         }
 
         public int AddVertex(Vec3 p, double size) { M.V.Add(p); VT.Add(new List<int>(7)); Size.Add(size); return M.V.Count - 1; }
@@ -1925,6 +1959,8 @@ public static class Remesher
         int nv = m.V.Count;
         var s = new double[nv];
         if (sc == null) { for (int v = 0; v < nv; v++) s[v] = 1; return s; }
+        long tsf = System.Diagnostics.Stopwatch.GetTimestamp();
+        System.Threading.Interlocked.Increment(ref callsSize);
         for (int v = 0; v < nv; v++) s[v] = double.MaxValue;
         foreach (var t in m.T)
         {
@@ -1954,8 +1990,10 @@ public static class Remesher
                 if (s[a] > s[b] + d) { s[a] = s[b] + d; changed = true; }
                 else if (s[b] > s[a] + d) { s[b] = s[a] + d; changed = true; }
             }
+            System.Threading.Interlocked.Increment(ref ticksSizeSweeps);
             if (!changed) break;
         }
+        System.Threading.Interlocked.Add(ref ticksSize, System.Diagnostics.Stopwatch.GetTimestamp() - tsf);
         return s;
     }
 
@@ -1979,6 +2017,12 @@ public static class Remesher
     public static int SplitChords(FoamMesh m) { return SplitLong(m, double.MaxValue, true); }
 
     public static int SplitLong(FoamMesh m, double maxLen, bool chords = false, double[] scale = null, int maxPasses = 6)
+    {
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { return SplitLongImpl(m, maxLen, chords, scale, maxPasses); }
+        finally { System.Threading.Interlocked.Add(ref ticksSplit, System.Diagnostics.Stopwatch.GetTimestamp() - t0); }
+    }
+    static int SplitLongImpl(FoamMesh m, double maxLen, bool chords, double[] scale, int maxPasses)
     {
         var tp = new Topo(m, scale, maxLen < double.MaxValue ? maxLen * 0.75 : 1);
         var tris = new List<int>(4);
@@ -2045,6 +2089,12 @@ public static class Remesher
     static bool IsEdge(int p, int q, int a, int b) { return (p == a && q == b) || (p == b && q == a); }
 
     public static int CollapseShort(FoamMesh m, double minLen, double maxLen, double[] scale = null, int maxPasses = 6)
+    {
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { return CollapseShortImpl(m, minLen, maxLen, scale, maxPasses); }
+        finally { System.Threading.Interlocked.Add(ref ticksCollapse, System.Diagnostics.Stopwatch.GetTimestamp() - t0); }
+    }
+    static int CollapseShortImpl(FoamMesh m, double minLen, double maxLen, double[] scale, int maxPasses)
     {
         var tp = new Topo(m, scale, maxLen * 0.75);
         var etris = new List<int>(4);
@@ -2180,6 +2230,12 @@ public static class Remesher
     // opposite angles exceeds 180 degrees (Delaunay criterion), if the result doesn't fold.
     public static int FlipDelaunay(FoamMesh m, int maxPasses = 4)
     {
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { return FlipDelaunayImpl(m, maxPasses); }
+        finally { System.Threading.Interlocked.Add(ref ticksFlip, System.Diagnostics.Stopwatch.GetTimestamp() - t0); }
+    }
+    static int FlipDelaunayImpl(FoamMesh m, int maxPasses)
+    {
         var tp = new Topo(m);
         var tris = new List<int>(4);
         int total = 0;
@@ -2273,6 +2329,7 @@ public class SolverSettings
     public double EdgeLength = 0;    // remesh target edge length (0 = keep the mesher's cell size)
     public int RemeshEvery = 10;     // steps between remesh checks (0 = never); remeshes only if edges are out of range
     public int MaintainEvery = 50;   // steps between light passes (split border chords + Delaunay flips); 0 = never
+    public int Threads = 0;          // per-step loops: 0 = all cores, 1 = serial (results are identical either way)
     public double Momentum = 0.9;    // heavy-ball momentum (0 = plain gradient flow); damps toward rest, no wobble physics
     public double MobilityFloor = 0.3; // min vertex area in the mobility, x EdgeLength^2 (stability)
 
@@ -2315,8 +2372,42 @@ public class SolverSettings
 // slower than Release), so the per-step code works on flat double/int arrays with the vector
 // math written out by hand instead of Vec3 operators, and topology lookups are precomputed
 // in RebuildTopology. Keep new hot-loop code in this style.
+// Per-solver stage timer (2026-12-06 profiling): accumulated seconds and call counts per named stage.
+// Stopwatch timestamps only, so it costs nothing measurable; read it via Seconds / Report().
+public class SolverProfile
+{
+    public readonly Dictionary<string, double> Seconds = new Dictionary<string, double>();
+    public readonly Dictionary<string, int> Calls = new Dictionary<string, int>();
+    static readonly double TickSec = 1.0 / System.Diagnostics.Stopwatch.Frequency;
+    public static long Now() { return System.Diagnostics.Stopwatch.GetTimestamp(); }
+    // Adds the time since t0 to `stage` and returns the current timestamp (so calls chain: t = P.Lap("a", t)).
+    public long Lap(string stage, long t0)
+    {
+        long t1 = Now(); double s;
+        Seconds.TryGetValue(stage, out s); Seconds[stage] = s + (t1 - t0) * TickSec;
+        int c; Calls.TryGetValue(stage, out c); Calls[stage] = c + 1;
+        return t1;
+    }
+    public void Add(string stage, double sec)
+    {
+        double s; Seconds.TryGetValue(stage, out s); Seconds[stage] = s + sec;
+        int c; Calls.TryGetValue(stage, out c); Calls[stage] = c + 1;
+    }
+    public double Total { get { double s = 0; foreach (var v in Seconds.Values) s += v; return s; } }
+    public string Report()
+    {
+        double tot = Math.Max(Total, 1e-9);
+        var parts = new List<string>();
+        foreach (var kv in Seconds.OrderByDescending(x => x.Value))
+            parts.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0} {1:F0}s ({2:F0}%, {3}x)", kv.Key, kv.Value, 100 * kv.Value / tot, Calls[kv.Key]));
+        return string.Join(", ", parts);
+    }
+}
+
 public class FoamSolver
 {
+    public SolverProfile Prof = new SolverProfile();
+    public SolverProfile RebuildProf = new SolverProfile();   // inside each rebuild job (calibrate, mesher stages, transfer)
     public FoamMesh Mesh;
     public SolverSettings S;
     public double[] TargetVolume;    // per region, index 0 unused: the volume enforced this step
@@ -2356,6 +2447,44 @@ public class FoamSolver
     double[] GV;                     // volume gradient per slot (3 per slot)
     double[] vol;                    // per region
     double[] nrm, nxt;               // smoothing scratch (3 per vertex)
+    // Threaded step (2026-12-06): per-triangle terms computed in parallel, then gathered per vertex over its
+    // triangles in increasing triangle order, which is the order the serial scatter added them in. Sums are
+    // bit-identical to the serial loops, so threading changes speed only.
+    int[] vtStart, vtList;           // vertex -> 3 * triangle + corner, triangles ascending (CSR)
+    int[] rsStart, rsList, slotVertex; // region k -> its slots, vertices ascending (CSR): pressure matrix rows in parallel
+
+    // G[k, j] = sum over vertices (ascending) of mob * GV_k . GV_j, and optionally rhs[k] = sum mob * GV_k . GA.
+    // One thread per row: each entry still gets its terms in vertex order, so the sums match the serial loop exactly.
+    void BuildPressureMatrix(double[,] G, double[] rhs, bool withRhs)
+    {
+        int nb = G.GetLength(0);
+        PFor(nb * 4096, (a0, a1) =>      // nb rows, scaled so PFor's small-n cutoff and chunking apply per row
+        {
+            for (int k = (a0 + 4095) / 4096; k < (a1 + 4095) / 4096 && k < nb; k++)
+            {
+                for (int e = rsStart[k + 1]; e < rsStart[k + 2]; e++)
+                {
+                    int s = rsList[e], v = slotVertex[s];
+                    double mob = Mob(v);
+                    double sx = GV[3 * s], sy = GV[3 * s + 1], sz = GV[3 * s + 2];
+                    if (withRhs) rhs[k] += mob * (sx * GA[3 * v] + sy * GA[3 * v + 1] + sz * GA[3 * v + 2]);
+                    for (int s2 = slotStart[v]; s2 < slotStart[v + 1]; s2++)
+                        G[k, slotRegion[s2] - 1] += mob * (sx * GV[3 * s2] + sy * GV[3 * s2 + 1] + sz * GV[3 * s2 + 2]);
+                }
+            }
+        });
+    }
+    double[] tGA, tDV;               // per triangle corner: area gradient / volume gradient (9 per triangle)
+    double[] tLen, tVol, tN;         // per triangle: |n| (0 = no tension), signed volume, unnormalised normal (3)
+    System.Threading.Tasks.ParallelOptions popt;
+    void PFor(int n, Action<int, int> body)
+    {
+        int th = S.Threads > 0 ? S.Threads : Environment.ProcessorCount;
+        if (th <= 1 || n < 8192) { body(0, n); return; }
+        if (popt == null || popt.MaxDegreeOfParallelism != th) popt = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = th };
+        int chunk = Math.Max(2048, n / (4 * th));
+        System.Threading.Tasks.Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, n, chunk), popt, r => body(r.Item1, r.Item2));
+    }
     double lockedEdge;               // remesh target fixed at the first rebuild so it doesn't drift
     public double[] RegionScale;     // per region edge-size scale (see SolverSettings.EdgesPerRadius)
     double[] vScale;                 // per vertex: smallest scale of its regions
@@ -2471,7 +2600,23 @@ public class FoamSolver
 
         X = new double[3 * nv]; X0 = new double[3 * nv]; GA = new double[3 * nv]; VA = new double[nv];
         nrm = new double[3 * nv]; nxt = new double[3 * nv];
+        tGA = new double[9 * nt]; tDV = new double[9 * nt]; tLen = new double[nt]; tVol = new double[nt]; tN = new double[3 * nt];
+        vtStart = new int[nv + 1];
+        for (int i = 0; i < 3 * nt; i++) vtStart[tv[i] + 1]++;
+        for (int v = 0; v < nv; v++) vtStart[v + 1] += vtStart[v];
+        vtList = new int[3 * nt];
+        var fill = (int[])vtStart.Clone();
+        for (int i = 0; i < 3 * nt; i++) vtList[fill[tv[i]]++] = i;   // i = 3 t + corner, ascending t per vertex
         GV = new double[3 * nslot];
+        slotVertex = new int[nslot];
+        for (int v = 0; v < nv; v++) for (int s = slotStart[v]; s < slotStart[v + 1]; s++) slotVertex[s] = v;
+        int nreg = m.BubbleCount + 2;
+        rsStart = new int[nreg + 1];
+        for (int s = 0; s < nslot; s++) rsStart[slotRegion[s] + 1]++;
+        for (int k = 0; k < nreg; k++) rsStart[k + 1] += rsStart[k];
+        rsList = new int[nslot];
+        var rfill = (int[])rsStart.Clone();
+        for (int s = 0; s < nslot; s++) rsList[rfill[slotRegion[s]]++] = s;
         vol = new double[m.BubbleCount + 1];
         if (prev == null || prev.Length != 3 * nv) prev = new double[3 * nv];
     }
@@ -2656,73 +2801,88 @@ public class FoamSolver
     void Load()
     {
         var V = Mesh.V;
-        for (int v = 0; v < nv; v++) { var p = V[v]; X[3 * v] = p.X; X[3 * v + 1] = p.Y; X[3 * v + 2] = p.Z; }
+        PFor(nv, (v0, v1) => { for (int v = v0; v < v1; v++) { var p = V[v]; X[3 * v] = p.X; X[3 * v + 1] = p.Y; X[3 * v + 2] = p.Z; } });
     }
 
     void Store()
     {
         var V = Mesh.V;
-        for (int v = 0; v < nv; v++) V[v] = new Vec3(X[3 * v], X[3 * v + 1], X[3 * v + 2]);
+        PFor(nv, (v0, v1) => { for (int v = v0; v < v1; v++) V[v] = new Vec3(X[3 * v], X[3 * v + 1], X[3 * v + 2]); });
     }
 
     // One pass over the triangles: volumes per region and their gradients per slot; with
     // withArea also the area gradient, vertex areas and the total area.
     double Pass(bool withArea)
     {
-        Array.Clear(GV, 0, GV.Length);
-        Array.Clear(vol, 0, vol.Length);
-        if (withArea) { Array.Clear(GA, 0, GA.Length); Array.Clear(VA, 0, VA.Length); }
-        double area = 0;
         double[] x = X;
+        // 1. per triangle (parallel): the same expressions the serial scatter used
+        PFor(nt, (t0, t1) =>
+        {
+            for (int t = t0; t < t1; t++)
+            {
+                int ia = 3 * tv[3 * t], ib = 3 * tv[3 * t + 1], ic = 3 * tv[3 * t + 2];
+                double ax = x[ia], ay = x[ia + 1], az = x[ia + 2];
+                double bx = x[ib], by = x[ib + 1], bz = x[ib + 2];
+                double cx = x[ic], cy = x[ic + 1], cz = x[ic + 2];
+                int o = 9 * t;
+                tLen[t] = 0;
+                if (withArea && !wetT[t])   // footprints on a host carry no tension
+                {
+                    double ux = bx - ax, uy = by - ay, uz = bz - az, wx = cx - ax, wy = cy - ay, wz = cz - az;
+                    double nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+                    double len = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+                    if (len > 1e-300)
+                    {
+                        tLen[t] = len;
+                        double s = 0.5 / len; nx *= s; ny *= s; nz *= s; // half unit normal
+                        // grad_a = 0.5 n x (c - b), grad_b = 0.5 n x (a - c), grad_c = 0.5 n x (b - a)
+                        double ex = cx - bx, ey = cy - by, ez = cz - bz;
+                        tGA[o] = ny * ez - nz * ey; tGA[o + 1] = nz * ex - nx * ez; tGA[o + 2] = nx * ey - ny * ex;
+                        ex = ax - cx; ey = ay - cy; ez = az - cz;
+                        tGA[o + 3] = ny * ez - nz * ey; tGA[o + 4] = nz * ex - nx * ez; tGA[o + 5] = nx * ey - ny * ex;
+                        ex = bx - ax; ey = by - ay; ez = bz - az;
+                        tGA[o + 6] = ny * ez - nz * ey; tGA[o + 7] = nz * ex - nx * ez; tGA[o + 8] = nx * ey - ny * ex;
+                    }
+                }
+                // Volume: v = a.(b x c)/6; grad_a = (b x c)/6, grad_b = (c x a)/6, grad_c = (a x b)/6.
+                double dax = (by * cz - bz * cy) / 6, day = (bz * cx - bx * cz) / 6, daz = (bx * cy - by * cx) / 6;
+                tDV[o] = dax; tDV[o + 1] = day; tDV[o + 2] = daz;
+                tDV[o + 3] = (cy * az - cz * ay) / 6; tDV[o + 4] = (cz * ax - cx * az) / 6; tDV[o + 5] = (cx * ay - cy * ax) / 6;
+                tDV[o + 6] = (ay * bz - az * by) / 6; tDV[o + 7] = (az * bx - ax * bz) / 6; tDV[o + 8] = (ax * by - ay * bx) / 6;
+                tVol[t] = ax * dax + ay * day + az * daz;
+            }
+        });
+        // 2. per vertex (parallel): gather in ascending triangle order (= the serial order of the += )
+        PFor(nv, (v0, v1) =>
+        {
+            for (int v = v0; v < v1; v++)
+            {
+                int i = 3 * v;
+                double gx = 0, gy = 0, gz = 0, va = 0;
+                for (int s = slotStart[v]; s < slotStart[v + 1]; s++) { GV[3 * s] = 0; GV[3 * s + 1] = 0; GV[3 * s + 2] = 0; }
+                for (int e = vtStart[v]; e < vtStart[v + 1]; e++)
+                {
+                    int tc = vtList[e], tri = tc / 3, o = 9 * tri + 3 * (tc - 3 * tri);
+                    if (withArea && tLen[tri] > 0)
+                    {
+                        gx += tGA[o]; gy += tGA[o + 1]; gz += tGA[o + 2];
+                        va += tLen[tri] / 6.0;
+                    }
+                    if (tNeg[tri] > 0) { int sl = 3 * cNeg[tc]; GV[sl] += tDV[o]; GV[sl + 1] += tDV[o + 1]; GV[sl + 2] += tDV[o + 2]; }
+                    if (tPos[tri] > 0) { int sl = 3 * cPos[tc]; GV[sl] -= tDV[o]; GV[sl + 1] -= tDV[o + 1]; GV[sl + 2] -= tDV[o + 2]; }
+                }
+                if (withArea) { GA[i] = gx; GA[i + 1] = gy; GA[i + 2] = gz; VA[v] = va; }
+            }
+        });
+        // 3. totals (serial, triangle order: same sums as before)
+        Array.Clear(vol, 0, vol.Length);
+        double area = 0;
         for (int t = 0; t < nt; t++)
         {
-            int ia = 3 * tv[3 * t], ib = 3 * tv[3 * t + 1], ic = 3 * tv[3 * t + 2];
-            double ax = x[ia], ay = x[ia + 1], az = x[ia + 2];
-            double bx = x[ib], by = x[ib + 1], bz = x[ib + 2];
-            double cx = x[ic], cy = x[ic + 1], cz = x[ic + 2];
-            if (withArea && !wetT[t])   // footprints on a host carry no tension
-            {
-                double ux = bx - ax, uy = by - ay, uz = bz - az, wx = cx - ax, wy = cy - ay, wz = cz - az;
-                double nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
-                double len = Math.Sqrt(nx * nx + ny * ny + nz * nz);
-                if (len > 1e-300)
-                {
-                    double s = 0.5 / len; nx *= s; ny *= s; nz *= s; // half unit normal
-                    // grad_a = 0.5 n x (c - b), grad_b = 0.5 n x (a - c), grad_c = 0.5 n x (b - a)
-                    double ex = cx - bx, ey = cy - by, ez = cz - bz;
-                    GA[ia] += ny * ez - nz * ey; GA[ia + 1] += nz * ex - nx * ez; GA[ia + 2] += nx * ey - ny * ex;
-                    ex = ax - cx; ey = ay - cy; ez = az - cz;
-                    GA[ib] += ny * ez - nz * ey; GA[ib + 1] += nz * ex - nx * ez; GA[ib + 2] += nx * ey - ny * ex;
-                    ex = bx - ax; ey = by - ay; ez = bz - az;
-                    GA[ic] += ny * ez - nz * ey; GA[ic + 1] += nz * ex - nx * ez; GA[ic + 2] += nx * ey - ny * ex;
-                    double third = len / 6.0;
-                    VA[ia / 3] += third; VA[ib / 3] += third; VA[ic / 3] += third;
-                    area += 0.5 * len;
-                }
-            }
-            // Volume: v = a.(b x c)/6; grad_a = (b x c)/6, grad_b = (c x a)/6, grad_c = (a x b)/6.
-            double dax = (by * cz - bz * cy) / 6, day = (bz * cx - bx * cz) / 6, daz = (bx * cy - by * cx) / 6;
-            double dbx = (cy * az - cz * ay) / 6, dby = (cz * ax - cx * az) / 6, dbz = (cx * ay - cy * ax) / 6;
-            double dcx = (ay * bz - az * by) / 6, dcy = (az * bx - ax * bz) / 6, dcz = (ax * by - ay * bx) / 6;
-            double tvol = ax * dax + ay * day + az * daz;
-            int k0 = 3 * t;
-            int neg = tNeg[t], pos = tPos[t];
-            if (neg > 0)
-            {
-                vol[neg] += tvol;
-                int s0 = 3 * cNeg[k0], s1 = 3 * cNeg[k0 + 1], s2 = 3 * cNeg[k0 + 2];
-                GV[s0] += dax; GV[s0 + 1] += day; GV[s0 + 2] += daz;
-                GV[s1] += dbx; GV[s1 + 1] += dby; GV[s1 + 2] += dbz;
-                GV[s2] += dcx; GV[s2 + 1] += dcy; GV[s2 + 2] += dcz;
-            }
-            if (pos > 0)
-            {
-                vol[pos] -= tvol;
-                int s0 = 3 * cPos[k0], s1 = 3 * cPos[k0 + 1], s2 = 3 * cPos[k0 + 2];
-                GV[s0] -= dax; GV[s0 + 1] -= day; GV[s0 + 2] -= daz;
-                GV[s1] -= dbx; GV[s1 + 1] -= dby; GV[s1 + 2] -= dbz;
-                GV[s2] -= dcx; GV[s2 + 1] -= dcy; GV[s2 + 2] -= dcz;
-            }
+            if (withArea && tLen[t] > 0) area += 0.5 * tLen[t];
+            double tvol = tVol[t];
+            if (tNeg[t] > 0) vol[tNeg[t]] += tvol;
+            if (tPos[t] > 0) vol[tPos[t]] -= tvol;
         }
         // Footprint vertices can only slide on the host: keep the tangential part of every force.
         // The pressure solve then sees the same constraint, and volumes stay exact.
@@ -3119,6 +3279,7 @@ public class FoamSolver
 
     void Finish(Rearranger.RebuildJob job)
     {
+        foreach (var kv in job.StageSec) RebuildProf.Add(kv.Key, kv.Value);
         lastRearrangeStep = Steps;
         string when = S.AsyncRearrange ? " (background, steps " + job.Step + "-" + Steps + ")" : "";
         if (job.Fail != null)
@@ -3221,51 +3382,48 @@ public class FoamSolver
 
     public void Step()
     {
+        long pt = SolverProfile.Now();
         PollRebuild();
         if (pendingJob == null && pendingPops.Count > 0) ApplyPops();
         if (pendingJob == null && pendingInserts.Count > 0) ApplyInserts();
         // Adds wait until every bubble is back to size: a bubble still inflating from a previous
         // add or rebuild is small, and the next rebuild could lose it ("bubble 18 would vanish").
         if (pendingJob == null && addQueue.Count > 0 && !Reinflating()) StartAdd();
+        pt = Prof.Lap("events", pt);
         if (Steps > 0)
         {
-            if (S.Rearrange && S.RearrangeEvery > 0 && Steps % S.RearrangeEvery == 0) CheckRearrange();
-            if (S.RemeshEvery > 0 && Steps % S.RemeshEvery == 0 && NeedsRemesh()) Remesh();
-            else if (S.MaintainEvery > 0 && Steps % S.MaintainEvery == 0) Maintain();
+            if (S.Rearrange && S.RearrangeEvery > 0 && Steps % S.RearrangeEvery == 0) { CheckRearrange(); pt = Prof.Lap("rearrange", pt); }
+            if (S.RemeshEvery > 0 && Steps % S.RemeshEvery == 0 && NeedsRemesh()) { Remesh(); pt = Prof.Lap("remesh", pt); }
+            else if (S.MaintainEvery > 0 && Steps % S.MaintainEvery == 0) { Maintain(); pt = Prof.Lap("maintain", pt); }
+            pt = Prof.Lap("remesh check", pt);
         }
         int nb = Mesh.BubbleCount;
         Load();
         Array.Copy(X, X0, X.Length);
         RampVolumes();
+        pt = Prof.Lap("load", pt);
         Pass(true);
         double ten = S.Tension;
         if (ten != 1.0) for (int i = 0; i < GA.Length; i++) GA[i] *= ten;
         ApplyPull();
+        pt = Prof.Lap("gradients", pt);
 
         // Pressures: choose lambda so the motion keeps every volume fixed (to first order).
         var G = new double[nb, nb];
         var rhs = new double[nb];
-        for (int v = 0; v < nv; v++)
-        {
-            double mob = Mob(v);
-            double gx = GA[3 * v], gy = GA[3 * v + 1], gz = GA[3 * v + 2];
-            for (int s = slotStart[v]; s < slotStart[v + 1]; s++)
-            {
-                int k = slotRegion[s] - 1;
-                double sx = GV[3 * s], sy = GV[3 * s + 1], sz = GV[3 * s + 2];
-                rhs[k] += mob * (sx * gx + sy * gy + sz * gz);
-                for (int s2 = slotStart[v]; s2 < slotStart[v + 1]; s2++)
-                    G[k, slotRegion[s2] - 1] += mob * (sx * GV[3 * s2] + sy * GV[3 * s2 + 1] + sz * GV[3 * s2 + 2]);
-            }
-        }
+        BuildPressureMatrix(G, rhs, true);
+        pt = Prof.Lap("pressure system", pt);
         double[] lambda = LinAlg.Solve(G, rhs);
         for (int k = 0; k < nb; k++) Pressure[k + 1] = lambda[k];
+        pt = Prof.Lap("pressure solve", pt);
 
         double dt = S.Dt * EdgeLength * EdgeLength;
         double capBase = S.MaxMove * EdgeLength;
         double mom = S.Momentum;
         double res = 0, aSum = 0;
-        for (int v = 0; v < nv; v++)
+        var rv = nxt;   // scratch: per-vertex residual term, summed in vertex order below (same sum as serial)
+        PFor(nv, (v0, v1) => {
+        for (int v = v0; v < v1; v++)
         {
             double fx = -GA[3 * v], fy = -GA[3 * v + 1], fz = -GA[3 * v + 2];
             for (int s = slotStart[v]; s < slotStart[v + 1]; s++)
@@ -3275,17 +3433,22 @@ public class FoamSolver
             }
             double mob = Mob(v);
             fx *= mob; fy *= mob; fz *= mob;
-            res += (fx * fx + fy * fy + fz * fz) * VA[v]; aSum += VA[v];
+            rv[v] = (fx * fx + fy * fy + fz * fz) * VA[v];
             double dx = fx * dt + prev[3 * v] * mom, dy = fy * dt + prev[3 * v + 1] * mom, dz = fz * dt + prev[3 * v + 2] * mom;
             double d2 = dx * dx + dy * dy + dz * dz, cap = capBase * vScale[v];
             if (d2 > cap * cap) { double sc = cap / Math.Sqrt(d2); dx *= sc; dy *= sc; dz *= sc; }
             X[3 * v] += dx; X[3 * v + 1] += dy; X[3 * v + 2] += dz;
         }
+        });
+        for (int v = 0; v < nv; v++) { res += rv[v]; aSum += VA[v]; }
         Residual = Math.Sqrt(res / Math.Max(aSum, 1e-300));
+        pt = Prof.Lap("move", pt);
 
         if (S.Smooth > 0) SmoothTangential(S.Smooth);
+        pt = Prof.Lap("smooth", pt);
         for (int it = 0; it < S.VolumeIters; it++) CorrectVolumesInternal();
         SnapWet();
+        pt = Prof.Lap("volume fix", pt);
 
         // Momentum remembers the whole move (physics + smoothing + volume correction). Carrying
         // only the physics move was tried 2026-10-14 and made the random-12 benchmark worse.
@@ -3298,6 +3461,7 @@ public class FoamSolver
                 MaxVolumeError = Math.Max(MaxVolumeError, Math.Abs(vol[k] - TargetVolume[k]) / TargetVolume[k]);
         Store();
         Steps++;
+        Prof.Lap("area + store", pt);
     }
 
     void RampVolumes()
@@ -3394,27 +3558,21 @@ public class FoamSolver
         var G = new double[nb, nb];
         var rhs = new double[nb];
         for (int k = 1; k <= nb; k++) rhs[k - 1] = TargetVolume[k] - vol[k];
-        for (int v = 0; v < nv; v++)
-        {
-            double mob = Mob(v);
-            for (int s = slotStart[v]; s < slotStart[v + 1]; s++)
-            {
-                double sx = GV[3 * s], sy = GV[3 * s + 1], sz = GV[3 * s + 2];
-                for (int s2 = slotStart[v]; s2 < slotStart[v + 1]; s2++)
-                    G[slotRegion[s] - 1, slotRegion[s2] - 1] += mob * (sx * GV[3 * s2] + sy * GV[3 * s2 + 1] + sz * GV[3 * s2 + 2]);
-            }
-        }
+        BuildPressureMatrix(G, null, false);
         double[] mu = LinAlg.Solve(G, rhs);
-        for (int v = 0; v < nv; v++)
+        PFor(nv, (v0, v1) =>
         {
-            double mob = Mob(v), dx = 0, dy = 0, dz = 0;
-            for (int s = slotStart[v]; s < slotStart[v + 1]; s++)
+            for (int v = v0; v < v1; v++)
             {
-                double u = mu[slotRegion[s] - 1];
-                dx += GV[3 * s] * u; dy += GV[3 * s + 1] * u; dz += GV[3 * s + 2] * u;
+                double mob = Mob(v), dx = 0, dy = 0, dz = 0;
+                for (int s = slotStart[v]; s < slotStart[v + 1]; s++)
+                {
+                    double u = mu[slotRegion[s] - 1];
+                    dx += GV[3 * s] * u; dy += GV[3 * s + 1] * u; dz += GV[3 * s + 2] * u;
+                }
+                X[3 * v] += dx * mob; X[3 * v + 1] += dy * mob; X[3 * v + 2] += dz * mob;
             }
-            X[3 * v] += dx * mob; X[3 * v + 1] += dy * mob; X[3 * v + 2] += dz * mob;
-        }
+        });
     }
 
     // Public entry (harness / tools): correct volumes on the current mesh positions.
@@ -3428,19 +3586,27 @@ public class FoamSolver
 
     double TotalAreaAndVolumes()
     {
+        double[] x = X;
+        PFor(nt, (t0, t1) =>
+        {
+            for (int t = t0; t < t1; t++)
+            {
+                int ia = 3 * tv[3 * t], ib = 3 * tv[3 * t + 1], ic = 3 * tv[3 * t + 2];
+                double ax = x[ia], ay = x[ia + 1], az = x[ia + 2];
+                double bx = x[ib], by = x[ib + 1], bz = x[ib + 2];
+                double cx = x[ic], cy = x[ic + 1], cz = x[ic + 2];
+                double ux = bx - ax, uy = by - ay, uz = bz - az, wx = cx - ax, wy = cy - ay, wz = cz - az;
+                double nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+                tLen[t] = wetT[t] ? 0 : Math.Sqrt(nx * nx + ny * ny + nz * nz);
+                tVol[t] = (ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)) / 6;
+            }
+        });
         Array.Clear(vol, 0, vol.Length);
         double area = 0;
-        double[] x = X;
         for (int t = 0; t < nt; t++)
         {
-            int ia = 3 * tv[3 * t], ib = 3 * tv[3 * t + 1], ic = 3 * tv[3 * t + 2];
-            double ax = x[ia], ay = x[ia + 1], az = x[ia + 2];
-            double bx = x[ib], by = x[ib + 1], bz = x[ib + 2];
-            double cx = x[ic], cy = x[ic + 1], cz = x[ic + 2];
-            double ux = bx - ax, uy = by - ay, uz = bz - az, wx = cx - ax, wy = cy - ay, wz = cz - az;
-            double nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
-            if (!wetT[t]) area += 0.5 * Math.Sqrt(nx * nx + ny * ny + nz * nz);
-            double tvol = (ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)) / 6;
+            if (!wetT[t]) area += 0.5 * tLen[t];
+            double tvol = tVol[t];
             if (tNeg[t] > 0) vol[tNeg[t]] += tvol;
             if (tPos[t] > 0) vol[tPos[t]] -= tvol;
         }
@@ -3452,19 +3618,28 @@ public class FoamSolver
     void SmoothTangential(double w)
     {
         double[] x = X;
-        Array.Clear(nrm, 0, nrm.Length);
-        for (int t = 0; t < nt; t++)
+        PFor(nt, (t0, t1) =>
         {
-            int ia = 3 * tv[3 * t], ib = 3 * tv[3 * t + 1], ic = 3 * tv[3 * t + 2];
-            double ux = x[ib] - x[ia], uy = x[ib + 1] - x[ia + 1], uz = x[ib + 2] - x[ia + 2];
-            double wx = x[ic] - x[ia], wy = x[ic + 1] - x[ia + 1], wz = x[ic + 2] - x[ia + 2];
-            double nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
-            nrm[ia] += nx; nrm[ia + 1] += ny; nrm[ia + 2] += nz;
-            nrm[ib] += nx; nrm[ib + 1] += ny; nrm[ib + 2] += nz;
-            nrm[ic] += nx; nrm[ic + 1] += ny; nrm[ic + 2] += nz;
-        }
-        Array.Copy(x, nxt, x.Length);
-        for (int v = 0; v < nv; v++)
+            for (int t = t0; t < t1; t++)
+            {
+                int ia = 3 * tv[3 * t], ib = 3 * tv[3 * t + 1], ic = 3 * tv[3 * t + 2];
+                double ux = x[ib] - x[ia], uy = x[ib + 1] - x[ia + 1], uz = x[ib + 2] - x[ia + 2];
+                double wx = x[ic] - x[ia], wy = x[ic + 1] - x[ia + 1], wz = x[ic + 2] - x[ia + 2];
+                tN[3 * t] = uy * wz - uz * wy; tN[3 * t + 1] = uz * wx - ux * wz; tN[3 * t + 2] = ux * wy - uy * wx;
+            }
+        });
+        PFor(nv, (v0, v1) =>
+        {
+            for (int v = v0; v < v1; v++)
+            {
+                double sx = 0, sy = 0, sz = 0;
+                for (int e = vtStart[v]; e < vtStart[v + 1]; e++) { int tri = vtList[e] / 3; sx += tN[3 * tri]; sy += tN[3 * tri + 1]; sz += tN[3 * tri + 2]; }
+                nrm[3 * v] = sx; nrm[3 * v + 1] = sy; nrm[3 * v + 2] = sz;
+                nxt[3 * v] = x[3 * v]; nxt[3 * v + 1] = x[3 * v + 1]; nxt[3 * v + 2] = x[3 * v + 2];
+            }
+        });
+        PFor(nv, (v0, v1) => {
+        for (int v = v0; v < v1; v++)
         {
             int s0 = nbStart[v], s1 = nbStart[v + 1], cnt = s1 - s0;
             if (cls[v] == 2 || cnt == 0) continue;
@@ -3486,6 +3661,7 @@ public class FoamSolver
             else { lx = dx * dot; ly = dy * dot; lz = dz * dot; }                  // keep tangent part
             nxt[i] = x[i] + lx * w; nxt[i + 1] = x[i + 1] + ly * w; nxt[i + 2] = x[i + 2] + lz * w;
         }
+        });
         Array.Copy(nxt, X, X.Length);
     }
 }
@@ -4871,6 +5047,53 @@ public class CylinderHost : HostSurface
     Vec3 AnyPerp() { var t = Math.Abs(Axis.X) < 0.9 ? new Vec3(1, 0, 0) : new Vec3(0, 1, 0); return Vec3.Cross(Axis, t).Normalized(); }
 }
 
+// An open-top glass box (2026-12-06, foam beds cropped to the plot window): floor z = Z0 plus four walls round
+// [Cx +- Hx] x [Cy +- Hy]. Height = the smallest distance to the five planes (exact inside, which is where the
+// foam lives); points project onto the nearest face, kept inside the box, so contact lines along the floor-wall
+// edges stay on both faces.
+public class BoxHost : HostSurface
+{
+    public readonly double Cx, Cy, Hx, Hy, Z0;
+    public BoxHost(double cx, double cy, double hx, double hy, double z0 = 0) { Cx = cx; Cy = cy; Hx = hx; Hy = hy; Z0 = z0; }
+    // 0 = floor, 1 = wall -x, 2 = wall +x, 3 = wall -y, 4 = wall +y
+    int Face(Vec3 x, out double h)
+    {
+        double dx = x.X - Cx, dy = x.Y - Cy;
+        int f = 0; h = x.Z - Z0;
+        if (Hx + dx < h) { h = Hx + dx; f = 1; }
+        if (Hx - dx < h) { h = Hx - dx; f = 2; }
+        if (Hy + dy < h) { h = Hy + dy; f = 3; }
+        if (Hy - dy < h) { h = Hy - dy; f = 4; }
+        return f;
+    }
+    public override double Height(Vec3 x) { double h; Face(x, out h); return h; }
+    public override Vec3 Project(Vec3 x)
+    {
+        double h; int f = Face(x, out h);
+        double px = Math.Max(Cx - Hx, Math.Min(Cx + Hx, x.X)), py = Math.Max(Cy - Hy, Math.Min(Cy + Hy, x.Y)), pz = Math.Max(Z0, x.Z);
+        switch (f)
+        {
+            case 0: return new Vec3(px, py, Z0);
+            case 1: return new Vec3(Cx - Hx, py, pz);
+            case 2: return new Vec3(Cx + Hx, py, pz);
+            case 3: return new Vec3(px, Cy - Hy, pz);
+            default: return new Vec3(px, Cy + Hy, pz);
+        }
+    }
+    public override Vec3 Normal(Vec3 x)
+    {
+        double h; int f = Face(x, out h);
+        switch (f)
+        {
+            case 0: return new Vec3(0, 0, 1);
+            case 1: return new Vec3(1, 0, 0);
+            case 2: return new Vec3(-1, 0, 0);
+            case 3: return new Vec3(0, 1, 0);
+            default: return new Vec3(0, -1, 0);
+        }
+    }
+}
+
 // ---- core/Pop.cs ----
 // Popping a bubble (Phase 3, T2), done on the mesh by relabelling, without a rebuild.
 //
@@ -5283,6 +5506,7 @@ public static class Rearranger
         public string Info, Fail;
         public long Ms;
         public string Timing = "";           // per stage, for the log
+        public Dictionary<string, double> StageSec = new Dictionary<string, double>();   // per stage, seconds (FoamSolver.RebuildProf)
 
         public string Calibration;
         public List<int> Grow = new List<int>();   // bubbles enlarged by ~one grid cell before calibration (contacts)
@@ -5346,7 +5570,13 @@ public static class Rearranger
                 string info;
                 var stage = stageV;
                 long tStage = sw.ElapsedMilliseconds;
-                MobiusMesher.StageTimer = name => { long now = sw.ElapsedMilliseconds; stage.Append(" ").Append(name).Append(" ").Append(now - tStage); tStage = now; };
+                var stSec = StageSec;
+                MobiusMesher.StageTimer = name =>
+                {
+                    long now = sw.ElapsedMilliseconds; stage.Append(" ").Append(name).Append(" ").Append(now - tStage);
+                    double prev; stSec.TryGetValue("mesh " + name, out prev); stSec["mesh " + name] = prev + (now - tStage) / 1000.0;
+                    tStage = now;
+                };
                 var mesh = MobiusMesher.Build(Fn, Lo, Hi, H, out info, Scale, GridFactor, RemeshIters);
                 for (int attempt = 1; attempt <= 2; attempt++)
                 {
@@ -5392,6 +5622,8 @@ public static class Rearranger
             }
             catch (Exception e) { Fail = e.GetType().Name + ": " + e.Message; }
             Ms = sw.ElapsedMilliseconds;
+            StageSec["calibrate"] = tCalV / 1000.0;
+            if (tTransferV > 0) { StageSec["transfer + volume check"] = (tTransferV - tBuildV) / 1000.0; StageSec["watertight check"] = (Ms - tTransferV) / 1000.0; }
             Timing = string.Format(CultureInfo.InvariantCulture, "calibrate {0} / mesh {1} ({2}) / transfer {3} / checks {4} ms",
                                    tCalV, tBuildV - tCalV, stageV.ToString().Trim(), tTransferV - tBuildV, Ms - tTransferV);
         }

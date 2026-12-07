@@ -27,6 +27,10 @@
   .cell .hud b { font-size:14px; }
   .cell .stage { position:absolute; right:8px; top:6px; padding:1px 6px; border-radius:3px; background:var(--ink); color:var(--paper); font-size:11px; }
   .cell .stage.done { background:#5c7a4a; }
+  .cell .prof { display:flex; height:10px; margin:0 8px 4px; border-radius:2px; overflow:hidden; background:var(--line); }
+  .cell .prof span { display:block; height:100%; }
+  .cell .proflabel { margin:0 8px 6px; font-size:10.5px; line-height:1.35; color:#6b6358; min-height:14px; }
+  .cell .proflabel i { display:inline-block; width:8px; height:8px; border-radius:1px; margin:0 3px 0 6px; vertical-align:-1px; }
   .cell canvas.area { position:absolute; left:8px; bottom:6px; width:calc(100% - 16px); height:28px; pointer-events:none; }
   #sketch { display:flex; height:100%; }
   #stage { flex:1; overflow:auto; position:relative; background:#e7e0d2; }
@@ -127,7 +131,7 @@ async function refreshLive() {
     let c = cells[w.file];
     if (!c) {
       const el = document.createElement('div'); el.className = 'cell';
-      el.innerHTML = '<canvas class="view"></canvas><div class="hud"></div><div class="stage"></div><canvas class="area"></canvas>';
+      el.innerHTML = '<canvas class="view"></canvas><div class="hud"></div><div class="stage"></div><canvas class="area"></canvas><div class="prof"></div><div class="proflabel"></div>';
       $('#grid').appendChild(el);
       c = cells[w.file] = { el, canvas: el.querySelector('canvas.view'), data: null, mtime: 0, az: -0.5, tilt: 1.1, zoom: 1, areas: [] };
       orbit(c);
@@ -138,8 +142,35 @@ async function refreshLive() {
     const last = c.areas[c.areas.length - 1];
     if (!last || last[0] !== c.data.step) c.areas.push([c.data.step, c.data.area]);
     if (!c.center) fit(c);
-    draw(c);
+    draw(c); drawProf(c);
   }
+}
+// Where the solve's time goes (bubbleplot --watch writes per-stage seconds since 2026-12-06): grouped so it reads
+// at a glance. Hover the bar for every stage, and for what happens inside a rebuild.
+const PROF_GROUPS = [
+  ['stepping', '#3d5a80', ['load', 'gradients', 'pressure system', 'pressure solve', 'move', 'smooth', 'volume fix', 'area + store']],
+  ['rearrangements', '#b4532a', ['rearrange', 'settle rebuild']],
+  ['remeshing', '#c9a227', ['remesh', 'maintain', 'remesh check']],
+  ['other', '#9a9184', ['events', 'stress check']],
+];
+function fmtSec(s) { return s >= 3600 ? (s / 3600).toFixed(1) + ' h' : s >= 60 ? (s / 60).toFixed(0) + ' min' : s.toFixed(0) + ' s'; }
+function drawProf(c) {
+  const d = c.data, bar = c.el.querySelector('.prof'), lab = c.el.querySelector('.proflabel');
+  if (!d.prof) { bar.style.display = 'none'; lab.textContent = ''; return; }
+  const tot = Object.values(d.prof).reduce((a, b) => a + b, 0) || 1;
+  let html = '', legend = '';
+  for (const [name, col, keys] of PROF_GROUPS) {
+    const sec = keys.reduce((a, k) => a + (d.prof[k] || 0), 0);
+    if (sec <= 0) continue;
+    html += `<span style="width:${100 * sec / tot}%;background:${col}"></span>`;
+    legend += `<i style="background:${col}"></i>${name} ${Math.round(100 * sec / tot)}%`;
+  }
+  bar.innerHTML = html;
+  const lines = Object.entries(d.prof).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}: ${fmtSec(v)} (${(100 * v / tot).toFixed(0)}%)`);
+  const rtot = d.rprof ? Object.values(d.rprof).reduce((a, b) => a + b, 0) : 0;
+  if (rtot > 0) lines.push('', 'inside rebuilds (' + fmtSec(rtot) + '):', ...Object.entries(d.rprof).sort((a, b) => b[1] - a[1]).map(([k, v]) => `  ${k}: ${fmtSec(v)} (${(100 * v / rtot).toFixed(0)}%)`));
+  bar.title = lines.join('\n');
+  lab.innerHTML = `<b>${fmtSec(tot)}</b> solving` + legend + (d.residual !== undefined ? ` · residual ${d.residual.toExponential(1)}` : '');
 }
 function fit(c) {
   const s = c.data.seg; const mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9];

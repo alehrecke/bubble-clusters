@@ -590,6 +590,85 @@ public static class Program
             File.WriteAllText("packed_" + seed + ".obj", FoamAnalysis.ToObj(s0.Mesh));
             return 0;
         }
+        if (cmd == "stepcheck")
+        {
+            // harness stepcheck [n 40] [cell 0.1] [steps 600] [seed 1]: the same solve with SolverSettings.Threads 1 and 0 (all
+            // cores), rearrangements on; every 100 steps positions + area must match exactly. Prints ms/step for both.
+            int n = args.Length > 1 ? int.Parse(args[1]) : 40;
+            double cell = args.Length > 2 ? double.Parse(args[2], CI) : 0.1;
+            int steps = args.Length > 3 ? int.Parse(args[3]) : 600, seed = args.Length > 4 ? int.Parse(args[4]) : 1;
+            var rnd = new Random(seed);
+            var c = new List<Vec3>(); var r = new List<double>();
+            for (int i = 0; i < n; i++) { r.Add(0.2 + 0.8 * Math.Pow(rnd.NextDouble(), 2)); c.Add(new Vec3(rnd.NextDouble() * 4, rnd.NextDouble() * 4, rnd.NextDouble() * 2)); }
+            ClusterPacker.Pack(c, r, 600, 0.01);
+            string info;
+            var m0 = MobiusMesher.Build(c, r, cell, out info);
+            var solvers = new FoamSolver[2];
+            var ms = new double[2];
+            for (int q = 0; q < 2; q++)
+            {
+                solvers[q] = new FoamSolver(FoamAnalysis.FromObj(FoamAnalysis.ToObj(m0)), new SolverSettings { Rearrange = true, Threads = q == 0 ? 1 : 0 });
+                solvers[q].SetTargetRadii(r);
+            }
+            Console.WriteLine(string.Format(CI, "stepcheck: {0} bubbles, {1} tris", n, m0.T.Count));
+            bool ok = true;
+            for (int blk = 0; blk < steps / 100 && ok; blk++)
+            {
+                for (int q = 0; q < 2; q++)
+                {
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    for (int i = 0; i < 100; i++) solvers[q].Step();
+                    ms[q] += sw.Elapsed.TotalMilliseconds;
+                }
+                var a = solvers[0]; var b = solvers[1];
+                int diff = 0;
+                if (a.Mesh.V.Count != b.Mesh.V.Count) diff = -1;
+                else for (int i = 0; i < a.Mesh.V.Count; i++) if (a.Mesh.V[i].X != b.Mesh.V[i].X || a.Mesh.V[i].Y != b.Mesh.V[i].Y || a.Mesh.V[i].Z != b.Mesh.V[i].Z) diff++;
+                ok = diff == 0 && a.Area == b.Area;
+                Console.WriteLine(string.Format(CI, "  step {0}: area {1:F6} / {2:F6}, {3} tris, {4} rearr, {5}", a.Steps, a.Area, b.Area, a.Mesh.T.Count, a.Rearrangements,
+                    ok ? "identical" : (diff < 0 ? "vertex counts differ" : diff + " vertices differ")));
+            }
+            Console.WriteLine(string.Format(CI, "{0}: serial {1:F1} ms/step, threaded {2:F1} ms/step ({3:F2}x; includes rebuilds/remesh)",
+                ok ? "IDENTICAL" : "DIFFERENT", ms[0] / solvers[0].Steps, ms[1] / solvers[1].Steps, ms[0] / ms[1]));
+            Console.WriteLine("  serial:   " + solvers[0].Prof.Report());
+            Console.WriteLine("  threaded: " + solvers[1].Prof.Report());
+            return 0;
+        }
+        if (cmd == "chopcheck")
+        {
+            // harness chopcheck [n 120] [cell 0.067] [seed 1]: the mesher serial vs threaded (MobiusMesher.Threads) on the same
+            // random cluster; meshes must match exactly; prints per-stage times for both.
+            int n = args.Length > 1 ? int.Parse(args[1]) : 120;
+            double cell = args.Length > 2 ? double.Parse(args[2], CI) : 0.067;
+            int seed = args.Length > 3 ? int.Parse(args[3]) : 1;
+            var rnd = new Random(seed);
+            var c = new List<Vec3>(); var r = new List<double>();
+            for (int i = 0; i < n; i++) { r.Add(0.12 + 1.0 * Math.Pow(rnd.NextDouble(), 2)); c.Add(new Vec3(rnd.NextDouble() * 5, rnd.NextDouble() * 7, rnd.NextDouble() * 2)); }
+            ClusterPacker.Pack(c, r, 600, 0.01);
+            FoamMesh[] res = new FoamMesh[2];
+            foreach (int threads in new[] { 1, Environment.ProcessorCount })
+            {
+                MobiusMesher.Threads = threads; Remesher.ProfReset();
+                var st = new System.Text.StringBuilder();
+                var sw = System.Diagnostics.Stopwatch.StartNew(); long last = 0;
+                MobiusMesher.StageTimer = name => { st.Append(name).Append(' ').Append(sw.ElapsedMilliseconds - last).Append(" ms  "); last = sw.ElapsedMilliseconds; };
+                string info;
+                res[threads == 1 ? 0 : 1] = MobiusMesher.Build(c, r, cell, out info);
+                MobiusMesher.StageTimer = null;
+                Console.WriteLine(string.Format(CI, "threads {0,2}: {1} ms total  ({2})  {3} tris", threads, sw.ElapsedMilliseconds, st.ToString().Trim(), res[threads == 1 ? 0 : 1].T.Count)); Console.WriteLine("    remesher: " + Remesher.ProfReport());
+            }
+            MobiusMesher.Threads = Environment.ProcessorCount;
+            var a = res[0]; var b = res[1];
+            bool same = a.V.Count == b.V.Count && a.T.Count == b.T.Count;
+            int diffV = 0, diffT = 0;
+            if (same)
+            {
+                for (int i = 0; i < a.V.Count; i++) if (a.V[i].X != b.V[i].X || a.V[i].Y != b.V[i].Y || a.V[i].Z != b.V[i].Z) diffV++;
+                for (int i = 0; i < a.T.Count; i++) { var p = a.T[i]; var q = b.T[i]; if (p.A != q.A || p.B != q.B || p.C != q.C || p.Neg != q.Neg || p.Pos != q.Pos) diffT++; }
+            }
+            Console.WriteLine(same && diffV == 0 && diffT == 0 ? "IDENTICAL" : string.Format("DIFFERENT: V {0}/{1}, T {2}/{3}, {4} verts and {5} tris differ", a.V.Count, b.V.Count, a.T.Count, b.T.Count, diffV, diffT));
+            return 0;
+        }
         if (cmd == "cull")
         {
             // harness cull [ballR 4.5] [baseR 0.5] [cullR 0.6] [rounds 3] [seed 1] [triBudget 250000]

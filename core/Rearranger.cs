@@ -306,6 +306,7 @@ public static class Rearranger
         public string Info, Fail;
         public long Ms;
         public string Timing = "";           // per stage, for the log
+        public Dictionary<string, double> StageSec = new Dictionary<string, double>();   // per stage, seconds (FoamSolver.RebuildProf)
 
         public string Calibration;
         public List<int> Grow = new List<int>();   // bubbles enlarged by ~one grid cell before calibration (contacts)
@@ -369,7 +370,13 @@ public static class Rearranger
                 string info;
                 var stage = stageV;
                 long tStage = sw.ElapsedMilliseconds;
-                MobiusMesher.StageTimer = name => { long now = sw.ElapsedMilliseconds; stage.Append(" ").Append(name).Append(" ").Append(now - tStage); tStage = now; };
+                var stSec = StageSec;
+                MobiusMesher.StageTimer = name =>
+                {
+                    long now = sw.ElapsedMilliseconds; stage.Append(" ").Append(name).Append(" ").Append(now - tStage);
+                    double prev; stSec.TryGetValue("mesh " + name, out prev); stSec["mesh " + name] = prev + (now - tStage) / 1000.0;
+                    tStage = now;
+                };
                 var mesh = MobiusMesher.Build(Fn, Lo, Hi, H, out info, Scale, GridFactor, RemeshIters);
                 for (int attempt = 1; attempt <= 2; attempt++)
                 {
@@ -415,6 +422,8 @@ public static class Rearranger
             }
             catch (Exception e) { Fail = e.GetType().Name + ": " + e.Message; }
             Ms = sw.ElapsedMilliseconds;
+            StageSec["calibrate"] = tCalV / 1000.0;
+            if (tTransferV > 0) { StageSec["transfer + volume check"] = (tTransferV - tBuildV) / 1000.0; StageSec["watertight check"] = (Ms - tTransferV) / 1000.0; }
             Timing = string.Format(CultureInfo.InvariantCulture, "calibrate {0} / mesh {1} ({2}) / transfer {3} / checks {4} ms",
                                    tCalV, tBuildV - tCalV, stageV.ToString().Trim(), tTransferV - tBuildV, Ms - tTransferV);
         }
