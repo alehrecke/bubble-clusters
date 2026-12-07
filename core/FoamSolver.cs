@@ -44,6 +44,14 @@ public class SolverSettings
     // (or world -Z without one): bubbles resting on a neighbour's flank roll down into valleys / onto the bed.
     // Films sag slightly while it's on; set it back to 0 for exact Plateau angles (positions stay).
     public double Gravity = 0;
+    // Foam ageing (coarsening, 2026-12-07): gas diffuses through every film from high to low pressure,
+    // dV_i/dt = -Coarsening * sum_j A_ij (p_i - p_j). Small bubbles (high pressure) shrink and vanish, big ones grow.
+    // Per step, in volume per (area x pressure). 0 = off (exact fixed-volume foam). Films to the outside air leak at
+    // OuterLeak x that rate (0 = sealed: total gas conserved, like a foam in a closed box; 1 = open air). Footprints never leak.
+    // A bubble whose radius falls below AgePopCells x the local edge length is popped (the mesh can't resolve it).
+    public double Coarsening = 0;
+    public double OuterLeak = 0;
+    public double AgePopCells = 1.5;
     public Vec3 GatherTo;
 }
 
@@ -417,6 +425,37 @@ public class FoamSolver
     double[] mergedVolume = new double[0];
     readonly List<KeyValuePair<int, Vec3>> pendingPops = new List<KeyValuePair<int, Vec3>>();
     public int Popped;
+    public int AgedAway;             // bubbles removed by coarsening
+    readonly HashSet<int> agePopRequested = new HashSet<int>();
+
+    // One coarsening step (after the pressure solve): exchange gas across every film by its area x pressure difference.
+    void Age()
+    {
+        int nb = Mesh.BubbleCount;
+        var dv = new double[nb + 1];
+        double k = S.Coarsening;
+        for (int t = 0; t < nt; t++)
+        {
+            double a = 0.5 * tLen[t];          // tension-carrying area (0 on footprints)
+            if (a <= 0) continue;
+            int i = tNeg[t], j = tPos[t];
+            if (i < 0 || j < 0) continue;
+            double pi = i > 0 ? Pressure[i] : 0, pj = j > 0 ? Pressure[j] : 0;
+            double f = k * a * (pi - pj);      // gas from i to j
+            if (i == 0 || j == 0) f *= S.OuterLeak;
+            if (i > 0) dv[i] -= f;
+            if (j > 0) dv[j] += f;
+        }
+        for (int b = 1; b <= nb; b++)
+        {
+            if (DeadBubbles.Contains(b) || dv[b] == 0) continue;
+            TargetVolume[b] = Math.Max(0, TargetVolume[b] + dv[b]);
+            DesiredVolume[b] = TargetVolume[b];
+            double rad = Math.Pow(3 * TargetVolume[b] / (4 * Math.PI), 1.0 / 3);
+            double sc = RegionScale != null && b < RegionScale.Length ? RegionScale[b] : 1;
+            if (rad < S.AgePopCells * EdgeLength * Math.Max(0.25, sc) && agePopRequested.Add(b)) { RequestPop(b); AgedAway++; }
+        }
+    }
     public int PendingPops { get { return pendingPops.Count; } }
 
     // Pop bubble k, or (k = 0) the bubble at point `at`, which is resolved when the pop happens.
@@ -1099,6 +1138,7 @@ public class FoamSolver
         double[] lambda = LinAlg.Solve(G, rhs);
         for (int k = 0; k < nb; k++) Pressure[k + 1] = lambda[k];
         pt = Prof.Lap("pressure solve", pt);
+        if (S.Coarsening > 0 && pendingJob == null) { Age(); pt = Prof.Lap("ageing", pt); }
 
         double dt = S.Dt * EdgeLength * EdgeLength;
         double capBase = S.MaxMove * EdgeLength;

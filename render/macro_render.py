@@ -18,7 +18,8 @@ argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 OBJ, OUT = argv[0], os.path.abspath(argv[1])
 P = dict(res=1600, samples=256, lens=100.0, fstop=2.8, focus=0.35, az=35.0, el=22.0, dist=3.2, film_min=100.0, film_max=450.0,
          border=0.012, bg=0.015, film="color", zoom=1.0, swell=0.8, fillet=1, voxel=0.25, smooth=4, key=60.0, rim=40.0, size_mm=30.0, light=0.5, look="Punchy", exposure=0.0, seed=3.0, outer_only=0, aspect=1.333,
-         frame="cluster", unit_mm=4.0, border_mm=0.0, crop=0.6, cx=0.0, cy=0.0, lights="ring", film_spec=1.0, tz=0.85, focus_on="auto")
+         frame="cluster", unit_mm=4.0, border_mm=0.0, crop=0.6, cx=0.0, cy=0.0, lights="ring", film_spec=1.0, tz=0.85, focus_on="auto",
+         wet=0.0, drain=0.0, node_swell=0.7)
 for kv in argv[2:]:
     k, v = kv.split("=", 1)
     P[k] = type(P[k])(v) if k in P else v
@@ -119,6 +120,45 @@ films = mesh_obj("films", V, faces=F[keep]); films.data.materials.append(clear_f
 films.data.polygons.foreach_set("use_smooth", [True] * len(films.data.polygons))
 films.visible_shadow = False
 
+# Wet foam (2026-12-07): the borders' size from physics instead of a chosen thickness. A Plateau border's cross-section is a
+# concave triangle of three arcs of radius r, area C r^2 with C = sqrt(3) - pi/2. Nearly all the liquid sits in the borders,
+# so liquid fraction wet = sum C r^2 len / gas volume. Drainage (hydrostatic equilibrium in the liquid): 1/r(z) = 1/r0 + drain z / lc^2,
+# lc = 1.7 mm (capillary length of soapy water), drain 1 = real gravity at this scale, 0 = none: fat borders low, thin high.
+# r0 is found by bisection so the total liquid matches. Drawn as tubes of radius 0.4 r (between the triangle's inscribed
+# circle, 0.155 r, and its cusp circle, 0.577 r); nodes swell over ~2 r by node_swell.
+WET_C, WET_LC = 3 ** 0.5 - np.pi / 2, 0.0017
+WET_INFO = {}
+
+
+def wet_radii(BV, BE, dist):
+    tv = np.einsum("ij,ij->i", V[F[:, 0]], np.cross(V[F[:, 1]], V[F[:, 2]])) / 6
+    vol = {}
+    for (a, b), x in zip(G, tv):
+        if a > 0: vol[a] = vol.get(a, 0) + x
+        if b > 0: vol[b] = vol.get(b, 0) - x
+    gas = sum(abs(v) for v in vol.values())
+    seg = np.linalg.norm(BV[BE[:, 0]] - BV[BE[:, 1]], axis=1)
+    zmid = (BV[BE[:, 0], 2] + BV[BE[:, 1], 2]) / 2 - BV[:, 2].min()
+    k = P["drain"] / WET_LC ** 2
+
+    def liquid(r0, z): return WET_C * np.sum((1 / (1 / r0 + k * z)) ** 2 * seg)
+    lo, hi = 1e-8, 0.05
+    for _ in range(80):
+        mid = (lo * hi) ** 0.5
+        if liquid(mid, zmid) < P["wet"] * gas: lo = mid
+        else: hi = mid
+    r0 = (lo * hi) ** 0.5
+    zv = BV[:, 2] - BV[:, 2].min()
+    r = 1 / (1 / r0 + k * zv)
+    rad = 0.4 * r
+    if dist is not None: rad = rad * (1 + P["node_swell"] * np.exp(-(dist / (2 * r)) ** 2))
+    WET_INFO.update(r_bottom_mm=float(r.max() * 1000), r_top_mm=float(r.min() * 1000), border_len_mm=float(seg.sum() * 1000),
+                    gas_mm3=float(gas * 1e9))
+    print(f"wet foam: liquid {P['wet']:.1%}, border arc radius {r.max() * 1000:.3f} mm (bottom) .. {r.min() * 1000:.3f} mm (top), "
+          f"tube r {rad.min() * 1000:.3f}..{rad.max() * 1000:.3f} mm", flush=True)
+    return rad
+
+
 def border_object():
     """Plateau borders as water tubes that swell toward their nodes (as real borders do), merged through a volume and
     smoothed so junctions read as soft fillets (fillet=0: plain swollen tubes)."""
@@ -128,12 +168,16 @@ def border_object():
     BV = V[used]; BE = remap[borders]
     deg = np.bincount(BE.ravel(), minlength=len(BV)); nodes = np.where(deg >= 3)[0]
     rad = np.full(len(BV), r0)
+    dist = None
     if len(nodes):
         kd = KDTree(len(nodes))
         for i, n in enumerate(nodes): kd.insert(BV[n], i)
         kd.balance()
         dist = np.array([kd.find(v)[2] for v in BV])
         rad = r0 * (1 + P["swell"] * np.exp(-(dist / (4 * r0)) ** 2))
+    if P["wet"] > 0:
+        rad = wet_radii(BV, BE, dist)
+        r0 = float(np.percentile(rad, 10))   # voxel size + band follow the thinnest wet tubes
     bo = mesh_obj("borders", BV, edges=BE)
     at = bo.data.attributes.new("rad", "FLOAT", "POINT"); at.data.foreach_set("value", rad.astype(np.float32))
 
@@ -252,6 +296,6 @@ sc.render.filepath = OUT; sc.render.image_settings.file_format = "PNG"
 print(f"render: {len(F)} tris ({int(keep.sum())} shown), {len(borders)} border edges, R {R:.2f}, device {cy.device}, "
       f"cam dist {d:.2f}, focus {cd.dof.focus_distance:.2f} (films {lo:.2f}..{hi:.2f})", flush=True)
 bpy.ops.render.render(write_still=True)
-json.dump(dict(P, obj=OBJ, R=R, cam_dist=d, focus_distance=cd.dof.focus_distance, device=cy.device),
+json.dump(dict(P, obj=OBJ, R=R, **WET_INFO, cam_dist=d, focus_distance=cd.dof.focus_distance, device=cy.device),
           open(os.path.splitext(OUT)[0] + ".json", "w"), indent=1)
 print("wrote", OUT, flush=True)

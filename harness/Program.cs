@@ -590,6 +590,73 @@ public static class Program
             File.WriteAllText("packed_" + seed + ".obj", FoamAnalysis.ToObj(s0.Mesh));
             return 0;
         }
+        if (cmd == "age")
+        {
+            // harness age <outDir> [ballR 2.5] [baseR 0.4] [noise 0.45] [kappa 0.002] [maxSteps 12000] [every 25] [seed 1] [triBudget 120000] [leak 0]
+            // Foam ageing (2026-12-07): a packed ball of foam relaxed at fixed volumes, then gas diffusion on
+            // (SolverSettings.Coarsening): small bubbles shrink and vanish, big ones grow. Frames every `every` steps go to
+            // <outDir>/cache (m*.bin + index.txt, the format render/macro_anim.py reads) until a quarter of the bubbles are left;
+            // also writes age_start.obj / age_end.obj and a size log (age.log: step, bubbles alive, mean / max radius).
+            string od = args[1];
+            double ballR = args.Length > 2 ? double.Parse(args[2], CI) : 2.5, baseR = args.Length > 3 ? double.Parse(args[3], CI) : 0.4;
+            double noise = args.Length > 4 ? double.Parse(args[4], CI) : 0.45, kappa = args.Length > 5 ? double.Parse(args[5], CI) : 0.002;
+            int maxSteps = args.Length > 6 ? int.Parse(args[6]) : 12000, every = args.Length > 7 ? int.Parse(args[7]) : 25;
+            int seed = args.Length > 8 ? int.Parse(args[8]) : 1, budget = args.Length > 9 ? int.Parse(args[9]) : 120000;
+            double leak = args.Length > 10 ? double.Parse(args[10], CI) : 0;
+            string cache = Path.Combine(od, "cache");
+            Directory.CreateDirectory(cache);
+            var f = new SizeField { Noise = noise, NoiseScale = 2.0, Seed = seed, Min = 0.35, Max = 2.8 };
+            List<Vec3> c; List<double> r;
+            Seeding.Scatter(p => p.LengthSq <= ballR * ballR, new Vec3(-ballR, -ballR, -ballR), new Vec3(ballR, ballR, ballR), baseR, f, seed, 2000, out c, out r);
+            ClusterPacker.Pack(c, r, 1000, 0.01);
+            double h = Math.Max(r.Min() / 5, Math.Sqrt(r.Sum(x => 4 * Math.PI * x * x) / (0.433 * budget)));
+            string info;
+            var s0 = new FoamSolver(MobiusMesher.Build(c, r, h, out info), new SolverSettings { Rearrange = true });
+            s0.SetTargetRadii(r);
+            var log = new System.Text.StringBuilder();
+            Action<string> say = l => { Console.WriteLine(l); log.AppendLine(l); File.WriteAllText(Path.Combine(od, "age.log"), log.ToString()); };
+            say(string.Format(CI, "age: {0} bubbles, r {1:F2}..{2:F2}, cell {3:F3}, {4} tris, kappa {5}, leak {6}", c.Count, r.Min(), r.Max(), h, s0.Mesh.T.Count, kappa, leak));
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < 1500; i++) { s0.Step(); s0.RearrangeLog.Clear(); }
+            say(string.Format(CI, "  relaxed at fixed volume: area {0:F3}, {1} rearrangements, {2:F0} s", s0.Area, s0.Rearrangements, sw.Elapsed.TotalSeconds));
+            File.WriteAllText(Path.Combine(od, "age_start.obj"), FoamAnalysis.ToObj(s0.Mesh));
+            s0.S.Coarsening = kappa; s0.S.OuterLeak = leak;
+            int alive0 = c.Count, frame = 0;
+            var idx = new System.Text.StringBuilder();
+            Func<int> alive = () => s0.Mesh.BubbleCount - s0.DeadBubbles.Count;
+            for (int i = 0; i <= maxSteps; i++)
+            {
+                if (i % every == 0)
+                {
+                    var m = s0.Mesh;
+                    string fn = string.Format("m{0:00000}.bin", frame);
+                    using (var bw = new BinaryWriter(File.Create(Path.Combine(cache, fn))))
+                    {
+                        bw.Write(m.BubbleCount); bw.Write(m.V.Count); bw.Write(m.T.Count);
+                        foreach (var v in m.V) { bw.Write((float)v.X); bw.Write((float)v.Y); bw.Write((float)v.Z); }
+                        foreach (var t in m.T) { bw.Write(t.A); bw.Write(t.B); bw.Write(t.C); bw.Write((short)t.Neg); bw.Write((short)t.Pos); }
+                    }
+                    var mn = new Vec3(double.MaxValue, double.MaxValue, double.MaxValue); var mx = mn * -1;
+                    foreach (var v in m.V) { mn = Vec3.Min(mn, v); mx = Vec3.Max(mx, v); }
+                    idx.AppendLine(string.Format(CI, "{0} {1} {2} {3} {4} {5} {6} {7}", frame, fn, mn.X, mn.Y, mn.Z, mx.X, mx.Y, mx.Z));
+                    File.WriteAllText(Path.Combine(cache, "index.txt"), idx.ToString());
+                    frame++;
+                }
+                if (i % 250 == 0)
+                {
+                    var rr = new List<double>();
+                    for (int k = 1; k <= s0.Mesh.BubbleCount; k++) if (!s0.IsDead(k)) rr.Add(Math.Pow(3 * s0.TargetVolume[k] / (4 * Math.PI), 1.0 / 3));
+                    say(string.Format(CI, "  step {0}: {1} bubbles alive, mean r {2:F3}, max r {3:F3}, total gas {4:F2}, area {5:F2}, {6} rearr, {7} tris, {8:F0} s",
+                        i, rr.Count, rr.Average(), rr.Max(), rr.Sum(x => 4.18879 * x * x * x), s0.Area, s0.Rearrangements, s0.Mesh.T.Count, sw.Elapsed.TotalSeconds));
+                }
+                if (alive() <= alive0 / 4) { say("  stop: a quarter of the bubbles left at step " + i); break; }
+                s0.Step(); s0.RearrangeLog.Clear();
+            }
+            File.WriteAllText(Path.Combine(od, "age_end.obj"), FoamAnalysis.ToObj(s0.Mesh));
+            foreach (var l in FoamAnalysis.Report(s0).Split('\n').Skip(1).Take(3)) say("    " + l);
+            say(string.Format(CI, "  {0} frames, {1} bubbles aged away, {2:F0} s", frame, s0.AgedAway, sw.Elapsed.TotalSeconds));
+            return 0;
+        }
         if (cmd == "stepcheck")
         {
             // harness stepcheck [n 40] [cell 0.1] [steps 600] [seed 1]: the same solve with SolverSettings.Threads 1 and 0 (all
