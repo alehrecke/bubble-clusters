@@ -274,7 +274,7 @@ public static class Program
                 string qdir = Path.Combine(studyRoot, (args.Contains("--box") ? "boxquad_" : "bedquad_") + (qdraft ? qseeds.First() + "-" + qseeds.Last() + "_draft" : string.Join("-", qseeds))
                     + (opt("rmax", null) != null ? "_n" + opt("count", "120") + "_r" + opt("rmax", null) : "")
                     + (opt("coarse", null) != null ? "_c" + opt("coarse", null) : "")
-                    + (opt("start", null) != null ? "_start-" + opt("start", null) : "") + (args.Contains("--probe") ? "_probe" : "") + (opt("age", null) != null ? "_age" + opt("age-keep", "0.5") : ""));   // size / coarse variants get their own folder
+                    + (opt("start", null) != null ? "_start-" + opt("start", null) : "") + (args.Contains("--probe") ? "_probe" : "") + (opt("age", null) != null ? "_age" + opt("age-keep", "0.5") : "") + (opt("tag", null) != null ? "_" + opt("tag", null) : ""));   // --tag: sweep runs   // size / coarse variants get their own folder
                 Directory.CreateDirectory(qdir);
                 {
                     // run.log in the run folder (2026-12-07): the command line + every log line, so a result keeps the settings
