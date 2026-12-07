@@ -22,7 +22,12 @@ public class BedSettings
     // --coarse k (2026-12-06): solve the topology on a mesh k x coarser (about 1/k^2 the triangles: every step, rebuild
     // and remesh is cheaper), then refine the SAME mesh to the normal cell by splitting edges and finish there.
     // 1 = off (the old single-resolution solve).
-    public double Coarse = 1;
+    // Starting arrangement (2026-12-07, A/B against the drop): Settle = relax the dropped centres as soft spheres at foam
+    // packing spacing (0.9 (r1 + r2)) with gravity onto the bed; Calibrate = shift each bubble's cell
+    // boundary before meshing so every cell starts at its target volume (no inflation phase). --start drop|settle|calibrate|both
+    public bool StartSettle, StartCalibrate;
+    public bool Probe;                   // --probe: stop after the coarse relax (no settle passes, no refine): quick A/B of starts
+    public double Coarse = 2;   // default since 2026-12-07 (bed 3311: 57 min clean vs 2 h 4 min pinched); --coarse 1 = old single-resolution solve
     public bool Box;                     // --box: an open glass box (floor + 4 walls) = the window + Inset per side; walls cropped out
     public double Inset = 0.6;           // box margin outside the window, x RMax                   // --draft: coarse mesh, short relax, no settle pass (composition preview)
     public double Margin = 10;           // mm of paper around the drawing (plotter safety)
@@ -67,12 +72,27 @@ public static partial class Edition
             }
             c.Add(best);
         }
+        if (b.StartSettle) SettleCentres(c, r, b.Box ? dx : double.MaxValue, b.Box ? dy : double.MaxValue, log);
         HostSurface plane = b.Box ? (HostSurface)new BoxHost(0, 0, dx, dy) : new PlaneHost(Vec3.Zero, new Vec3(0, 0, 1));
         double area = r.Sum(x => 4 * Math.PI * x * x);
         double h = Math.Max(r.Min() / 5, Math.Sqrt(area / (0.433 * b.TriangleBudget)));
         string info;
         double hb = b.Coarse > 1 && !b.Draft ? h * b.Coarse : h;
-        var mesh = MobiusMesher.Build(c, r, hb, out info, plane);
+        FoamMesh mesh;
+        if (b.StartCalibrate)
+        {
+            var sw0 = System.Diagnostics.Stopwatch.StartNew();
+            var fn = BubbleFunctions.FromSpheres(c, r, plane);
+            double pad = 0.5 * r.Max() + 2 * hb;
+            Vec3 lo = new Vec3(c.Min(p => p.X) - r.Max() - pad, c.Min(p => p.Y) - r.Max() - pad, -2 * hb);
+            Vec3 hi = new Vec3(c.Max(p => p.X) + r.Max() + pad, c.Max(p => p.Y) + r.Max() + pad, c.Max(p => p.Z) + r.Max() + pad);
+            var target = new double[n + 1];
+            for (int k = 1; k <= n; k++) target[k] = 4.0 / 3.0 * Math.PI * r[k - 1] * r[k - 1] * r[k - 1];
+            string cal = Rearranger.CalibrateVolumes(fn, lo, hi, hb / 1.5, target, n);
+            mesh = MobiusMesher.Build(fn, lo, hi, hb, out info, MobiusMesher.SizeScale(r, hb, 6));
+            log(string.Format(CI, "  start: cells calibrated to target volumes in {0:F1} s ({1})", sw0.Elapsed.TotalSeconds, cal));
+        }
+        else mesh = MobiusMesher.Build(c, r, hb, out info, plane);
         var s = new FoamSolver(mesh, new SolverSettings { Rearrange = true }) { Host = plane };
         s.SetTargetRadii(r);
         Snap(s, hb > h ? "built (coarse)" : "built");
@@ -85,6 +105,13 @@ public static partial class Edition
             var sw = System.Diagnostics.Stopwatch.StartNew();
             log(string.Format(CI, "  coarse phase: cell {0:F3} ({1}x), {2} triangles", hb, b.Coarse, mesh.T.Count));
             Relax(s, log, 1200);
+            if (b.Probe)
+            {
+                var st = MeasureStress(s);
+                log(string.Format(CI, "  probe: coarse relax {0:F0} s, {1} steps, {2} rearrangements, area {3:F3}, {4}", sw.Elapsed.TotalSeconds, s.Steps, s.Rearrangements, s.Area, st));
+                Snap(s, "settled (probe)");
+                return s;
+            }
             Settle(s, log, "coarse");
             log(string.Format(CI, "  coarse phase done in {0:F0} s ({1} steps, {2} rearrangements)", sw.Elapsed.TotalSeconds, s.Steps, s.Rearrangements));
             // Refine: split the coarse mesh's edges down to the normal size (no rebuild: same films, same topology), then a
@@ -105,6 +132,55 @@ public static partial class Edition
         }
         else { Relax(s, log, 1200); Settle(s, log); }
         return s;
+    }
+
+    // Soft-sphere settle of the dropped centres: pairs pushed apart to 0.9 (r1 + r2), about the spacing at which
+    // foam cells hold their target volumes, moves split by volume (the big bubble moves less), gravity pulls every bubble down
+    // toward its floor height (0.3 r, as the drop uses), box walls keep centres inside. No pull between pairs: piles only
+    // compact under gravity, as the bubbles of a real bed do.
+    static void SettleCentres(List<Vec3> c, List<double> r, double wx, double wy, Action<string> log)
+    {
+        int n = c.Count;
+        var x = c.ToArray();
+        // Gravity ramps from g0 to 0 over the first 400 iterations, then overlap removal alone until no pair overlaps by
+        // more than 1% (a constant pull crushed the pile into the floor: worst overlap 22%, top 2.81 -> 0.74).
+        double rMean = r.Average(), g0 = 0.005 * rMean;
+        double worst = 0; int it;
+        for (it = 0; it < 3000; it++)
+        {
+            double g = it < 400 ? g0 * (1 - it / 400.0) : 0;
+            var mv = new Vec3[n];
+            var wsum = new double[n];
+            worst = 0;
+            for (int i = 0; i < n; i++)
+                for (int j = i + 1; j < n; j++)
+                {
+                    double d0 = 0.9 * (r[i] + r[j]);   // foam packing: each cell ~ its target volume (the double-bubble d^2 = r1^2+r2^2-r1 r2 is far tighter and starved every cell)
+                    Vec3 dv = x[j] - x[i];
+                    double d = dv.Length;
+                    if (d >= d0) continue;
+                    worst = Math.Max(worst, (d0 - d) / d0);
+                    Vec3 u = d > 1e-9 ? dv * (1 / d) : new Vec3(0, 0, 1);
+                    double vi = r[i] * r[i] * r[i], vj = r[j] * r[j] * r[j], over = d0 - d;
+                    mv[i] = mv[i] - u * (over * vj / (vi + vj)); mv[j] = mv[j] + u * (over * vi / (vi + vj));
+                    wsum[i] += 1; wsum[j] += 1;
+                }
+            for (int i = 0; i < n; i++)
+            {
+                Vec3 p = x[i];
+                if (wsum[i] > 0) p = p + mv[i] * (0.8 / wsum[i]);
+                p = new Vec3(p.X, p.Y, p.Z - g);
+                double floor = 0.3 * r[i];
+                if (p.Z < floor) p = new Vec3(p.X, p.Y, floor);
+                double ix = Math.Max(0, wx - 0.7 * r[i]), iy = Math.Max(0, wy - 0.7 * r[i]);
+                p = new Vec3(Math.Max(-ix, Math.Min(ix, p.X)), Math.Max(-iy, Math.Min(iy, p.Y)), p.Z);
+                x[i] = p;
+            }
+            if (it >= 400 && worst < 0.01) break;
+        }
+        double z0 = c.Max(p => p.Z), z1 = x.Max(p => p.Z);
+        for (int i = 0; i < n; i++) c[i] = x[i];
+        log(string.Format(CI, "  start: soft-sphere settle, {0} iterations, worst overlap {1:P1}, pile top {2:F2} -> {3:F2}", it, worst, z0, z1));
     }
 
     public static Plot BedSheet(FoamSolver s, BedSettings b, string kind, HatchStyle baseSt, EditionSettings e, int seed)

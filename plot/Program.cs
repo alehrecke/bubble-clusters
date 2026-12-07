@@ -273,7 +273,8 @@ public static class Program
                 double qm = double.Parse(opt("margin", "8"), CI);
                 string qdir = Path.Combine(studyRoot, (args.Contains("--box") ? "boxquad_" : "bedquad_") + (qdraft ? qseeds.First() + "-" + qseeds.Last() + "_draft" : string.Join("-", qseeds))
                     + (opt("rmax", null) != null ? "_n" + opt("count", "120") + "_r" + opt("rmax", null) : "")
-                    + (opt("coarse", null) != null ? "_c" + opt("coarse", null) : ""));   // size / coarse variants get their own folder
+                    + (opt("coarse", null) != null ? "_c" + opt("coarse", null) : "")
+                    + (opt("start", null) != null ? "_start-" + opt("start", null) : "") + (args.Contains("--probe") ? "_probe" : ""));   // size / coarse variants get their own folder
                 Directory.CreateDirectory(qdir);
                 var beds = new (EditionSettings e, BedSettings b, FoamSolver s)[qseeds.Count];
                 var qpar = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = int.Parse(opt("jobs", "4"), CI) };   // --jobs: solves at once
@@ -282,7 +283,9 @@ public static class Program
                     int sd = qseeds[k];
                     if (args.Contains("--watch")) Edition.Watcher = Watch.For(qdir, sd);   // live viewer snapshots (viewer/server.py)
                     var qe = settings(sd); qe.SheetW = A3W / 2; qe.SheetH = A3H / 2;
-                    var qb = new BedSettings { Count = int.Parse(opt("count", "120")), Layers = double.Parse(opt("layers", "3"), CI), Margin = qm, Draft = qdraft, Box = args.Contains("--box"), Inset = double.Parse(opt("inset", "0.6"), CI), Coarse = double.Parse(opt("coarse", "1"), CI) };
+                    var qb = new BedSettings { Count = int.Parse(opt("count", "120")), Layers = double.Parse(opt("layers", "3"), CI), Margin = qm, Draft = qdraft, Box = args.Contains("--box"), Inset = double.Parse(opt("inset", "0.6"), CI), Coarse = double.Parse(opt("coarse", "2"), CI), Probe = args.Contains("--probe") };
+                    string qstart = opt("start", "drop");
+                    qb.StartSettle = qstart == "settle" || qstart == "both"; qb.StartCalibrate = qstart == "calibrate" || qstart == "both";
                     if (opt("rmin", null) != null) qb.RMin = double.Parse(opt("rmin", null), CI);
                     if (opt("rmax", null) != null) qb.RMax = double.Parse(opt("rmax", null), CI);
                     if (qdraft || opt("budget", null) != null) qb.TriangleBudget = int.Parse(opt("budget", "60000"), CI);
