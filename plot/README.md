@@ -222,3 +222,15 @@ Sending to the plotter isn't automated here. See `Personal/Practice/Experiments/
 **Draft + live viewer (2026-12-06).** `bed --quad --draft` (coarse 60k-triangle mesh, short relax, no settle; any number of
 seeds, `a-b` ranges, one 4-up page per four seeds) for picking compositions before a full solve. `--watch` writes live border
 snapshots for `viewer/server.py` (see `viewer/README.md`), which also takes sketched / tagged feedback into the run folder.
+
+**Speed (2026-12-06/07).** Profiled bed 3311 (120 bubbles, 228k tris): rebuilds 48-60% of the time (inside them the mesher's
+remesh ~half, chop ~28%), periodic remesh ~19%, physics steps ~19%. Every bed solve now prints `profile` / `inside rebuilds`
+lines and writes them to `--watch` snapshots (viewer: time bar per solve, **compare solves** tab).
+- Threading (core): grid sampling + chop in parallel slabs (~3.7x), step loops gathered per vertex (~2.8x). Results are
+  bit-identical to serial (`harness stepcheck`, `harness chopcheck`; `SolverSettings.Threads = 1` / `MobiusMesher.Threads = 1` for serial).
+- `bed --coarse 2`: solve the topology on a 2x coarser mesh (small bubbles stay finely meshed, so ~half the triangles), split
+  the same mesh down to the normal cell, then relax + settle there. Bed 3311: **57 min, settled clean (0 pinched)** vs the
+  baseline's 2 h 4 min, still pinched after 6 settle rounds (77 vs 42 rearrangements). Same look; a different (equally valid)
+  arrangement. Output folder gets `_c2`. Comparison: `studies/bedquad_3311_c2/compare_baseline_vs_c2.png`.
+- The remesher (edge collapse) is the remaining sequential cost; next levers are local rebuilds (re-mesh only the event zone)
+  and better initial packing (fewer rearrangements).
