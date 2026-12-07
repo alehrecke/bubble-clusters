@@ -21,6 +21,8 @@ ap.add_argument("--port", type=int, default=8765)
 A = ap.parse_args()
 ROOT = os.path.realpath(A.editions)
 GROUPS = ("renders", "studies", "galleries", "animations")
+PROF = re.compile(r'"(r?prof)":(\{[^}]*\})')
+RESID = re.compile(r'"residual":([-+\dE.]+)')
 HEAD = re.compile(r'"seed":(\d+),"stage":"([^"]*)","step":(\d+),"area":([\d.]+),"tris":(\d+),"bubbles":(\d+),"rearrangements":(\d+),"time":"([^"]*)"')
 
 
@@ -45,11 +47,18 @@ def runs():
                     if not f.endswith(".json"): continue
                     fp = os.path.join(wd, f)
                     try:
-                        with open(fp, encoding="utf8") as fh: m = HEAD.search(fh.read(400))
+                        with open(fp, encoding="utf8") as fh: head = fh.read(4000)
+                        m = HEAD.search(head)
                     except OSError: m = None
                     if m:
-                        watch.append(dict(file=f"{g}/{name}/watch/{f}", seed=int(m[1]), stage=m[2], step=int(m[3]), area=float(m[4]),
-                                          tris=int(m[5]), bubbles=int(m[6]), rearr=int(m[7]), time=m[8], mtime=os.path.getmtime(fp)))
+                        w = dict(file=f"{g}/{name}/watch/{f}", seed=int(m[1]), stage=m[2], step=int(m[3]), area=float(m[4]),
+                                 tris=int(m[5]), bubbles=int(m[6]), rearr=int(m[7]), time=m[8], mtime=os.path.getmtime(fp))
+                        for k, js in PROF.findall(head):   # per-stage seconds (bubbleplot since 2026-12-06)
+                            try: w[k] = json.loads(js)
+                            except ValueError: pass
+                        r = RESID.search(head)
+                        if r: w["residual"] = float(r[1])
+                        watch.append(w)
             pngs = sorted(f for f in os.listdir(d) if f.lower().endswith(".png"))
             fbd = os.path.join(d, "feedback")
             nfb = len([f for f in os.listdir(fbd) if f.endswith(".json")]) if os.path.isdir(fbd) else 0

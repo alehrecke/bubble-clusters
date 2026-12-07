@@ -168,7 +168,7 @@ public static partial class Edition
     }
 
     // Relaxed -> check for pinched films -> forced rearrangement + relax, up to 6 rounds.
-    static Stress Settle(FoamSolver s, Action<string> log)
+    static Stress Settle(FoamSolver s, Action<string> log, string phase = null)
     {
         var st = MeasureStress(s);
         for (int round = 0; round < 6 && !st.Settled; round++)
@@ -183,10 +183,13 @@ public static partial class Edition
             st = MeasureStress(s);
             s.Prof.Lap("stress check", t0);
         }
-        log("  settle: " + (st.Settled ? "clean (" + st + ")" : "still pinched (" + st + ")"));
-        log("  profile (" + s.Steps + " steps): " + s.Prof.Report());
-        log("  inside rebuilds: " + s.RebuildProf.Report());
-        Snap(s, st.Settled ? "settled" : "settled (pinched)");
+        log("  " + (phase != null ? phase + " " : "") + "settle: " + (st.Settled ? "clean (" + st + ")" : "still pinched (" + st + ")"));
+        if (phase == null)
+        {
+            log("  profile (" + s.Steps + " steps): " + s.Prof.Report());
+            log("  inside rebuilds: " + s.RebuildProf.Report());
+        }
+        Snap(s, (phase != null ? phase + " " : "") + (st.Settled ? "settled" : "settled (pinched)"));
         return st;
     }
 

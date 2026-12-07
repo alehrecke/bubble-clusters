@@ -19,6 +19,10 @@ public class BedSettings
     public int Candidates = 8;           // drop positions tried per bubble; the lowest wins
     public int TriangleBudget = 200000;
     public bool Draft;
+    // --coarse k (2026-12-06): solve the topology on a mesh k x coarser (about 1/k^2 the triangles: every step, rebuild
+    // and remesh is cheaper), then refine the SAME mesh to the normal cell by splitting edges and finish there.
+    // 1 = off (the old single-resolution solve).
+    public double Coarse = 1;
     public bool Box;                     // --box: an open glass box (floor + 4 walls) = the window + Inset per side; walls cropped out
     public double Inset = 0.6;           // box margin outside the window, x RMax                   // --draft: coarse mesh, short relax, no settle pass (composition preview)
     public double Margin = 10;           // mm of paper around the drawing (plotter safety)
@@ -67,14 +71,38 @@ public static partial class Edition
         double area = r.Sum(x => 4 * Math.PI * x * x);
         double h = Math.Max(r.Min() / 5, Math.Sqrt(area / (0.433 * b.TriangleBudget)));
         string info;
-        var mesh = MobiusMesher.Build(c, r, h, out info, plane);
+        double hb = b.Coarse > 1 && !b.Draft ? h * b.Coarse : h;
+        var mesh = MobiusMesher.Build(c, r, hb, out info, plane);
         var s = new FoamSolver(mesh, new SolverSettings { Rearrange = true }) { Host = plane };
         s.SetTargetRadii(r);
-        Snap(s, "built");
+        Snap(s, hb > h ? "built (coarse)" : "built");
         if (b.Box) log(string.Format(CI, "  glass box {0:F2} x {1:F2} (window + {2:F2} per side, cropped out)", 2 * dx, 2 * dy, dx - w / 2));
         log(string.Format(CI, "foam bed (seed {0}): {1} bubbles, r {2:F2}..{3:F2}, pile height {4:F2}, window {5:F1} x {6:F1}, cell {7:F3}, {8} triangles",
             e.Seed, n, r.Min(), r.Max(), c.Max(p => p.Z + 0), b.WinW, b.WinH, h, mesh.T.Count));
         if (b.Draft) { Relax(s, log, 300); log("  draft: settle pass skipped"); Snap(s, "draft done"); }
+        else if (hb > h)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            log(string.Format(CI, "  coarse phase: cell {0:F3} ({1}x), {2} triangles", hb, b.Coarse, mesh.T.Count));
+            Relax(s, log, 1200);
+            Settle(s, log, "coarse");
+            log(string.Format(CI, "  coarse phase done in {0:F0} s ({1} steps, {2} rearrangements)", sw.Elapsed.TotalSeconds, s.Steps, s.Rearrangements));
+            // Refine: split the coarse mesh's edges down to the normal size (no rebuild: same films, same topology), then a
+            // fresh solver at the fine size; volumes snap back through its Newton correction.
+            sw.Restart();
+            var fine = s.Mesh.Clone();
+            var res = Remesher.Run(fine, h, 3, MobiusMesher.SizeScale(r, h, new SolverSettings().EdgesPerRadius));
+            var s2 = new FoamSolver(fine, new SolverSettings { Rearrange = true }) { Host = plane };
+            s2.SetTargetRadii(r);
+            s2.Prof = s.Prof; s2.RebuildProf = s.RebuildProf;   // one profile for the whole solve
+            s2.Prof.Add("refine", sw.Elapsed.TotalSeconds);
+            log(string.Format(CI, "  refined: {0} -> {1} triangles ({2} splits, {3} collapses, {4} flips) in {5:F1} s",
+                s.Mesh.T.Count, fine.T.Count, res.Splits, res.Collapses, res.Flips, sw.Elapsed.TotalSeconds));
+            Snap(s2, "refined");
+            Relax(s2, log, 600);
+            Settle(s2, log);
+            s = s2;
+        }
         else { Relax(s, log, 1200); Settle(s, log); }
         return s;
     }
