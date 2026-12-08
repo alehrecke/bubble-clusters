@@ -19,6 +19,8 @@ using System.Text;
 //     add C x y z r           bubble added with a rebuild: inside the foam it wedges into the nearest border,
 //                             in the open it appears there (use when a drop would overlap)
 //     batch r N1 x y z N2 x y z ...   many bubbles of radius r in one rebuild (seeds in the open, or wedged into borders)
+//     randomize sigma [seed]  every bubble's radius x exp(sigma N(0,1)) (ordered foam -> random foam)
+//     leak f                  ageing: gas also escapes through outer films at f x the rate (0 = sealed)
 //     pop B                   bubble bursts (outer: its air escapes; inner: merges into its biggest neighbour)
 //     resize A r              inflate / deflate toward radius r (ramped, volume rate limited)
 //     pull B x y z [s]        pull B's centroid toward a point (strength s, default 1); release B ends it
@@ -128,6 +130,19 @@ public static partial class Program
                             for (int j = 2; j + 3 < w.Length; j += 4) { pendingNames.Enqueue(w[j]); ats.Add(new Vec3(D(w[j + 1]), D(w[j + 2]), D(w[j + 3]))); rs.Add(br); }
                             s0.RequestAddBatch(ats, rs, "film batch"); break;
                         }
+                    case "randomize":
+                        {
+                            // randomize sigma seed: every live bubble's radius x exp(sigma N(0,1)), ramped like resize
+                            var rng = new Random(w.Length > 2 ? int.Parse(w[2]) : 1); double sg = D(w[1]);
+                            var rr = new List<double>();
+                            for (int k = 1; k <= s0.Mesh.BubbleCount; k++)
+                            {
+                                double g = Math.Sqrt(-2 * Math.Log(1 - rng.NextDouble())) * Math.Cos(2 * Math.PI * rng.NextDouble());
+                                rr.Add(s0.IsDead(k) ? 0 : s0.DesiredRadius(k) * Math.Exp(sg * g));
+                            }
+                            s0.SetDesiredRadii(rr); break;
+                        }
+                    case "leak": s0.S.OuterLeak = D(w[1]); break;
                     case "pop": s0.RequestPop(Id(w[1])); break;
                     case "resize":
                         {

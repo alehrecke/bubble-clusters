@@ -17,7 +17,7 @@ ADIR, OUT = os.path.abspath(argv[0]), os.path.abspath(argv[1])
 P = dict(every=2, res=1280, samples=96, fps=24, size_mm=30.0, lens=100.0, fstop=5.6, focus=0.5, orbit_frames=0, orbit_deg=360.0, fill_cam=0.0, reuse_from="", orbit_rig=0.0, az=35.0, el=22.0,
          key=8.0, rim=40.0, light=1.0, film_min=100.0, film_max=450.0, border=0.004, seed=3.0, look="Punchy", exposure=0.0,
          bg=0.015, follow=1, loop=0, first=0, last=-1, aspect=1.333,
-         fade=24, mirror=60, hl_alpha=0.3, hl_color="1.0,0.55,0.15", plate_rough=0.22, plate_spec=0.15, drift=0.03, cam_smooth=40)
+         fade=24, mirror=60, hl_alpha=0.3, hl_color="1.0,0.55,0.15", plate_rough=0.22, plate_spec=0.15, drift=0.03, cam_smooth=40, plateau_marks="plateau")
 # camera (azimuth, elevation) per stage mark; between marks it eases (gaussian over cam_smooth foam frames)
 CAM = dict(dome=(30, 25), double=(30, 30), two=(25, 45), triangle=(20, 65), square=(20, 65), pentagon=(20, 65),
            hexagon=(20, 65), heptagon=(20, 40), liftoff=(20, 12), tetrahedron=(30, 18), cube=(15, 12), kelvin=(25, 20),
@@ -87,6 +87,12 @@ def border_material():
 
 
 FILM, BORD = film_material(), border_material()
+# Plateau callout: during the marks in P["plateau_marks"] the borders glow amber (mix factor BGLOW) and the nodes get beads
+bn = BORD.node_tree.nodes; bl = BORD.node_tree.links; bout = next(n for n in bn if n.type == "OUTPUT_MATERIAL")
+bsrc = bout.inputs["Surface"].links[0].from_socket
+bem = bn.new("ShaderNodeEmission"); bem.inputs["Strength"].default_value = 3.0
+BGLOW = bn.new("ShaderNodeMixShader"); BGLOW.inputs[0].default_value = 0.0
+bl.new(bsrc, BGLOW.inputs[1]); bl.new(bem.outputs[0], BGLOW.inputs[2]); bl.new(BGLOW.outputs[0], bout.inputs["Surface"])
 HLC = tuple(float(x) for x in P["hl_color"].split(","))
 
 
@@ -110,6 +116,24 @@ for k in ids:
     w = max(1, P["fade"]); ker = np.ones(w) / w
     FADE[k] = np.clip(np.convolve(np.concatenate([np.repeat(on[:1], w), on, np.repeat(on[-1:], w)]), ker, "same")[w:-w], 0, 1)
 HLM = [callout_material(i) for i in range(len(ids))]
+bem.inputs["Color"].default_value = HLC + (1,)
+pmk = set(P["plateau_marks"].split(","))
+pon = np.array([1.0 if EV["marks"][f] in pmk else 0.0 for f in range(nf)]); pw = max(1, P["fade"])
+PFADE = np.clip(np.convolve(np.concatenate([np.repeat(pon[:1], pw), pon, np.repeat(pon[-1:], pw)]), np.ones(pw) / pw, "same")[pw:-pw], 0, 1)
+NODEM = bpy.data.materials.new("node"); NODEM.use_nodes = True; nn = NODEM.node_tree.nodes; nl = NODEM.node_tree.links
+nn.clear(); no_ = nn.new("ShaderNodeOutputMaterial"); ne = nn.new("ShaderNodeEmission"); ne.inputs["Color"].default_value = (1.0, 0.85, 0.6, 1)
+ne.inputs["Strength"].default_value = 6.0; nl.new(ne.outputs[0], no_.inputs["Surface"])
+nodes = bpy.data.objects.new("nodes", bpy.data.meshes.new("n0")); sc.collection.objects.link(nodes); nodes.visible_shadow = False
+ngn = bpy.data.node_groups.new("beads", "GeometryNodeTree")
+ngn.interface.new_socket(name="Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+ngn.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+Nn = ngn.nodes; Ln = ngn.links; gi2, go2 = Nn.new("NodeGroupInput"), Nn.new("NodeGroupOutput")
+sph = Nn.new("GeometryNodeMeshUVSphere"); sph.inputs["Radius"].default_value = 3.0 * P["border"] * R
+iop = Nn.new("GeometryNodeInstanceOnPoints"); rl = Nn.new("GeometryNodeRealizeInstances"); smn = Nn.new("GeometryNodeSetMaterial")
+smn.inputs["Material"].default_value = NODEM
+Ln.new(gi2.outputs[0], iop.inputs["Points"]); Ln.new(sph.outputs[0], iop.inputs["Instance"]); Ln.new(iop.outputs[0], rl.inputs[0])
+Ln.new(rl.outputs[0], smn.inputs["Geometry"]); Ln.new(smn.outputs[0], go2.inputs[0])
+nodes.modifiers.new("beads", "NODES").node_group = ngn
 films = bpy.data.objects.new("films", bpy.data.meshes.new("films0")); sc.collection.objects.link(films); films.visible_shadow = False
 bord = bpy.data.objects.new("borders", bpy.data.meshes.new("b0")); sc.collection.objects.link(bord); bord.visible_shadow = False
 
@@ -149,6 +173,14 @@ def set_frame(V, F):
     remap = -np.ones(len(V), int); remap[used] = np.arange(len(used))
     mb = bpy.data.meshes.new("b"); mb.from_pydata(V[used].tolist(), remap[be].tolist() if len(be) else [], []); mb.update()
     old = bord.data; bord.data = mb; bpy.data.meshes.remove(old)
+    # nodes: vertices where 4+ border edges meet (tetrahedral junctions), shown while the Plateau callout is on
+    f = PFADE[min(FRAME_NOW, nf - 1)]; BGLOW.inputs[0].default_value = 0.6 * f
+    nv = np.zeros(0, int)
+    if f > 0.02 and len(be):
+        deg = np.bincount(be.ravel(), minlength=len(V)); nv = np.where(deg >= 4)[0]
+    mn = bpy.data.meshes.new("n"); mn.from_pydata(V[nv].tolist(), [], []); mn.update()
+    old = nodes.data; nodes.data = mn; bpy.data.meshes.remove(old)
+    sph.inputs["Radius"].default_value = 3.0 * P["border"] * R * max(f, 0.01)
     return V
 
 
