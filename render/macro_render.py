@@ -19,7 +19,12 @@ OBJ, OUT = argv[0], os.path.abspath(argv[1])
 P = dict(res=1600, samples=256, lens=100.0, fstop=2.8, focus=0.35, az=35.0, el=22.0, dist=3.2, film_min=100.0, film_max=450.0,
          border=0.012, bg=0.015, film="color", zoom=1.0, swell=0.8, fillet=1, voxel=0.25, smooth=4, key=60.0, rim=40.0, size_mm=30.0, light=0.5, look="Punchy", exposure=0.0, seed=3.0, outer_only=0, aspect=1.333,
          frame="cluster", unit_mm=4.0, border_mm=0.0, crop=0.6, cx=0.0, cy=0.0, lights="ring", film_spec=1.0, tz=0.85, focus_on="auto",
-         wet=0.0, drain=0.0, node_swell=0.7)
+         wet=0.0, drain=0.0, node_swell=0.7,
+         hl="", hl_color="1.0,0.55,0.15", hl_alpha=0.35, hl_edges=1, hl_line=0.004, dual=0, plate=0)
+# Geometry-primer callouts (2026-12-07): hl = comma list of bubble ids whose films get a translucent tint (the "shaded callout");
+# hl_edges draws that cell's borders as thin glowing lines (hl_line x cluster radius); dual = 1 draws centre-to-centre lines from
+# the highlighted cell to its neighbours and between neighbours that share a film (the dual polyhedron); plate = 1 adds a dark wet
+# plate under a host-plane scene (its reflection mirrors the domes).
 for kv in argv[2:]:
     k, v = kv.split("=", 1)
     P[k] = type(P[k])(v) if k in P else v
@@ -117,6 +122,89 @@ def border_material():
 
 keep = (outer if P["outer_only"] else np.ones(len(F), bool)) & ~foot
 films = mesh_obj("films", V, faces=F[keep]); films.data.materials.append(clear_film_material() if P["film"] == "clear" else film_material())
+HL = [int(x) for x in P["hl"].split(",") if x.strip()]
+HLC = tuple(float(x) for x in P["hl_color"].split(","))
+
+
+def callout_material():
+    """Translucent tint over the film: the shape reads as a solid, the bubble stays visible through it."""
+    m = bpy.data.materials.new("callout"); m.use_nodes = True; N = m.node_tree.nodes; L = m.node_tree.links
+    N.clear(); out = N.new("ShaderNodeOutputMaterial")
+    pr = N.new("ShaderNodeBsdfPrincipled"); pr.inputs["Base Color"].default_value = HLC + (1,)
+    pr.inputs["Roughness"].default_value = 0.35
+    if "Emission Color" in pr.inputs: pr.inputs["Emission Color"].default_value = HLC + (1,); pr.inputs["Emission Strength"].default_value = 0.25
+    tr = N.new("ShaderNodeBsdfTransparent"); mix = N.new("ShaderNodeMixShader"); mix.inputs[0].default_value = P["hl_alpha"]
+    L.new(tr.outputs[0], mix.inputs[1]); L.new(pr.outputs[0], mix.inputs[2]); L.new(mix.outputs[0], out.inputs["Surface"])
+    return m
+
+
+def glow_material(name, col, strength=4.0):
+    m = bpy.data.materials.new(name); m.use_nodes = True; N = m.node_tree.nodes; L = m.node_tree.links
+    N.clear(); out = N.new("ShaderNodeOutputMaterial"); em = N.new("ShaderNodeEmission")
+    em.inputs["Color"].default_value = col + (1,); em.inputs["Strength"].default_value = strength
+    L.new(em.outputs[0], out.inputs["Surface"]); return m
+
+
+def tube_object(name, verts, edges, radius, mat, dots=0.0):
+    """Edges as round tubes (geometry nodes), optional spheres of radius dots at every vertex."""
+    ob = mesh_obj(name, np.asarray(verts), edges=edges)
+    ng = bpy.data.node_groups.new(name, "GeometryNodeTree")
+    ng.interface.new_socket(name="Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    ng.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    N = ng.nodes; L = ng.links; gi = N.new("NodeGroupInput"); go = N.new("NodeGroupOutput")
+    m2c = N.new("GeometryNodeMeshToCurve"); circ = N.new("GeometryNodeCurvePrimitiveCircle")
+    circ.inputs["Resolution"].default_value = 8; circ.inputs["Radius"].default_value = radius
+    c2m = N.new("GeometryNodeCurveToMesh"); L.new(gi.outputs[0], m2c.inputs["Mesh"]); L.new(m2c.outputs[0], c2m.inputs["Curve"])
+    L.new(circ.outputs["Curve"], c2m.inputs["Profile Curve"]); last = c2m.outputs[0]
+    if dots > 0:
+        sph = N.new("GeometryNodeMeshUVSphere"); sph.inputs["Radius"].default_value = dots
+        iop = N.new("GeometryNodeInstanceOnPoints"); L.new(gi.outputs[0], iop.inputs["Points"]); L.new(sph.outputs[0], iop.inputs["Instance"])
+        real = N.new("GeometryNodeRealizeInstances"); L.new(iop.outputs[0], real.inputs[0])
+        join = N.new("GeometryNodeJoinGeometry"); L.new(last, join.inputs[0]); L.new(real.outputs[0], join.inputs[0]); last = join.outputs[0]
+    sm = N.new("GeometryNodeSetMaterial"); sm.inputs["Material"].default_value = mat
+    L.new(last, sm.inputs["Geometry"]); L.new(sm.outputs[0], go.inputs[0])
+    ob.modifiers.new(name, "NODES").node_group = ng
+    ob.visible_shadow = False
+    return ob
+
+
+if HL:
+    films.data.materials.append(callout_material())
+    kf = np.where(keep)[0]
+    idx = [1 if (G[i][0] in HL or G[i][1] in HL) else 0 for i in kf]
+    films.data.polygons.foreach_set("material_index", idx)
+    if P["hl_edges"]:
+        # the highlighted cells' borders: border edges whose every film touches a highlighted cell
+        ce = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+        hit = np.array([G[i][0] in HL or G[i][1] in HL for i in range(len(F))] * 3)
+        bset = {tuple(x) for x in borders}
+        hle = {tuple(x) for x in ce[hit] if tuple(x) in bset}
+        if hle:
+            hle = np.array(sorted(hle)); used = np.unique(hle); remap = {v: i for i, v in enumerate(used)}
+            tube_object("hl_edges", V[used], [(remap[a], remap[b]) for a, b in hle], P["hl_line"] * R, glow_material("hl_line", HLC, 6.0))
+    if P["dual"]:
+        # region centroids (area-weighted triangle centroids of each region's surface)
+        tc = V[F].mean(1); ta = 0.5 * np.linalg.norm(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1)
+        acc = {}
+        for (a, b), cc, aa in zip(G, tc, ta):
+            for k in (a, b):
+                if k > 0: s_, w_ = acc.get(k, (np.zeros(3), 0.0)); acc[k] = (s_ + cc * aa, w_ + aa)
+        cen = {k: s_ / w_ for k, (s_, w_) in acc.items()}
+        adj = {tuple(sorted((a, b))) for a, b in G if a > 0 and b > 0}
+        nb = sorted({b if a in HL else a for a, b in adj if (a in HL) != (b in HL)})
+        pts = sorted(set(nb) | set(HL)); ix = {k: i for i, k in enumerate(pts)}
+        de = [(ix[a], ix[b]) for a, b in adj if a in ix and b in ix]
+        tube_object("dual", [cen[k] for k in pts], de, 0.6 * P["hl_line"] * R, glow_material("dual", (0.35, 0.75, 1.0), 5.0), dots=2.5 * P["hl_line"] * R)
+        print(f"dual: {len(nb)} neighbours, {len(de)} edges", flush=True)
+
+if P["plate"]:
+    # a dark, wet, glossy plate at the footprint height: the domes sit on it and it mirrors them
+    zz = float(V[F[foot]].reshape(-1, 3)[:, 2].mean()) if foot.any() else float(V[:, 2].min())
+    S = 12 * R
+    pl = mesh_obj("plate", np.array([[-S, -S, zz], [S, -S, zz], [S, S, zz], [-S, S, zz]]), faces=[(0, 1, 2, 3)])
+    pm = bpy.data.materials.new("plate"); pm.use_nodes = True; pp = pm.node_tree.nodes["Principled BSDF"]
+    pp.inputs["Base Color"].default_value = (0.035, 0.035, 0.04, 1); pp.inputs["Roughness"].default_value = 0.22
+    pl.data.materials.append(pm)
 films.data.polygons.foreach_set("use_smooth", [True] * len(films.data.polygons))
 films.visible_shadow = False
 

@@ -657,6 +657,148 @@ public static class Program
             say(string.Format(CI, "  {0} frames, {1} bubbles aged away, {2:F0} s", frame, s0.AgedAway, sw.Elapsed.TotalSeconds));
             return 0;
         }
+        if (cmd == "scene")
+        {
+            // harness scene <name> <out.obj> [centreRatio 1.0] [steps 3000] [cell 0.06]
+            // Geometry-primer scenes (2026-12-07): equal bubbles in the classic arrangements.
+            //   plate<n>  (n 0..7): a centre dome on a plate (z = 0) + a ring of n equal domes; n 0 = the single dome.
+            //   tetra / octa / cube / icosa: a free centre bubble + neighbours at that polyhedron's vertices. The centre
+            //   cell becomes the DUAL polyhedron (octa -> cube, cube -> octahedron?, icosa -> dodecahedron) when Plateau allows.
+            // centreRatio scales the centre bubble's radius. Reports the centre's face count and junction angles.
+            string name = args[1], outObj = args[2];
+            double cr = args.Length > 3 ? double.Parse(args[3], CI) : 1.0;
+            int steps = args.Length > 4 ? int.Parse(args[4]) : 3000;
+            double cell = args.Length > 5 ? double.Parse(args[5], CI) : 0.06;
+            var c = new List<Vec3>(); var r = new List<double>(); HostSurface host = null;
+            double R = 1.0;
+            if (name.StartsWith("plate"))
+            {
+                int n = int.Parse(name.Substring(5));
+                host = new PlaneHost(new Vec3(0, 0, 0), new Vec3(0, 0, 1));
+                c.Add(new Vec3(0, 0, 0)); r.Add(R * cr);
+                // dome radius is 2^(1/3) R; neighbouring domes meet when centres are ~1.7 x that apart
+                double rd = Math.Pow(2, 1.0 / 3) * R * (1 + cr) / 2;                       // mean dome radius, centre to ring
+                double d = n == 0 ? 0 : 1.7 * rd * Math.Max(1, 1 / (2 * Math.Sin(Math.PI / Math.Max(n, 2))));
+                for (int i = 0; i < n; i++) { double a = 2 * Math.PI * i / n; c.Add(new Vec3(d * Math.Cos(a), d * Math.Sin(a), 0)); r.Add(R); }
+            }
+            else
+            {
+                List<Vec3> dirs;
+                double t = (1 + Math.Sqrt(5)) / 2;
+                if (name == "tetra") dirs = new List<Vec3> { new Vec3(1, 1, 1), new Vec3(1, -1, -1), new Vec3(-1, 1, -1), new Vec3(-1, -1, 1) };
+                else if (name == "octa") dirs = new List<Vec3> { new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 1, 0), new Vec3(0, -1, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1) };
+                else if (name == "cube") { dirs = new List<Vec3>(); for (int i = 0; i < 8; i++) dirs.Add(new Vec3((i & 1) * 2 - 1, (i & 2) - 1, (i & 4) / 2 - 1)); }
+                else if (name == "icosa")
+                {
+                    dirs = new List<Vec3>();
+                    foreach (int s1 in new[] { -1, 1 }) foreach (int s2 in new[] { -1, 1 })
+                        { dirs.Add(new Vec3(0, s1, s2 * t)); dirs.Add(new Vec3(s1, s2 * t, 0)); dirs.Add(new Vec3(s2 * t, 0, s1)); }
+                }
+                else { Console.WriteLine("unknown scene " + name); return 1; }
+                c.Add(new Vec3(0, 0, 0)); r.Add(R * cr);
+                double d = R * (1 + cr) * 0.95;
+                foreach (var u in dirs) { c.Add(u * (d / u.Length)); r.Add(R); }
+            }
+            ClusterPacker.Pack(c, r, 300, 0.01);
+            string info;
+            var sc = new FoamSolver(MobiusMesher.Build(c, r, cell, out info, host), new SolverSettings { Rearrange = true }) { Host = host };
+            sc.SetTargetRadii(r);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < steps; i++) { sc.Step(); sc.RearrangeLog.Clear(); }
+            var g = Measure(sc.Mesh, sc.Pressure);
+            var cg = g.ContainsKey(1) ? g[1] : null;
+            var nb = new HashSet<int>();
+            foreach (var tt in sc.Mesh.T) { if (tt.Neg == 1 && tt.Pos > 0) nb.Add(tt.Pos); if (tt.Pos == 1 && tt.Neg > 0) nb.Add(tt.Neg); }
+            Console.WriteLine(string.Format(CI, "scene {0} (centre x{1}): {2} bubbles, {3} tris, {4} rearrangements, {5:F0} s; centre touches {6} bubbles, plate {7}",
+                name, cr, c.Count, sc.Mesh.T.Count, sc.Rearrangements, sw.Elapsed.TotalSeconds, nb.Count, sc.Mesh.T.Any(tt => (tt.Neg == 1 || tt.Pos == 1) && FoamMesh.IsSolid(tt)) ? "yes" : "no"));
+            foreach (var l in FoamAnalysis.Report(sc).Split('\n').Skip(1).Take(3)) Console.WriteLine("    " + l);
+            File.WriteAllText(outObj, FoamAnalysis.ToObj(sc.Mesh));
+            return 0;
+        }
+        if (cmd == "msval")
+        {
+            // harness msval <outDir> [ballR 3.0] [baseR 0.4] [noise 0.45] [kappa 0.0002] [seed 1] [triBudget 150000]
+            // Validates foam ageing against MacPherson & Srolovitz (2007), Nature 446: for a cell D fully surrounded by
+            // other cells, dV/dt = -2 pi mu gamma (L(D) - M(D)/6), L = mean width, M = triple-line length. In our units
+            // (gamma 1, p = 2 H with H the average mean curvature, flux kappa x area x dp) that reads
+            //   sum_j A_ij (p_i - p_j) = 2 Int H dA = 4 pi (L - l/12)      (the 1/12 vs 1/6 is only L's normalisation)
+            // Left side: the solver's pressures (what Age() uses). Right side: geometry only: L = (1/2pi) x the polyhedral
+            // integral mean curvature, 1/2 sum over the cell's edges of length x signed exterior dihedral angle (exact
+            // mean width of the polyhedron, convex or not), l = the cell's border length, 120 degree borders assumed.
+            // Snapshots: relaxed (no ageing), then during ageing; also the measured volume change over the next 100 steps.
+            string od = args[1]; Directory.CreateDirectory(od);
+            double ballR = args.Length > 2 ? double.Parse(args[2], CI) : 3.0, baseR = args.Length > 3 ? double.Parse(args[3], CI) : 0.4;
+            double noise = args.Length > 4 ? double.Parse(args[4], CI) : 0.45, kappa = args.Length > 5 ? double.Parse(args[5], CI) : 0.0002;
+            int seed = args.Length > 6 ? int.Parse(args[6]) : 1, budget = args.Length > 7 ? int.Parse(args[7]) : 150000;
+            var f = new SizeField { Noise = noise, NoiseScale = 2.0, Seed = seed, Min = 0.35, Max = 2.8 };
+            List<Vec3> c; List<double> r;
+            Seeding.Scatter(p => p.LengthSq <= ballR * ballR, new Vec3(-ballR, -ballR, -ballR), new Vec3(ballR, ballR, ballR), baseR, f, seed, 2000, out c, out r);
+            ClusterPacker.Pack(c, r, 1000, 0.01);
+            double h = Math.Max(r.Min() / 5, Math.Sqrt(r.Sum(x => 4 * Math.PI * x * x) / (0.433 * budget)));
+            string info;
+            var s0 = new FoamSolver(MobiusMesher.Build(c, r, h, out info), new SolverSettings { Rearrange = true });
+            s0.SetTargetRadii(r);
+            var rep = new System.Text.StringBuilder();
+            Action<string> say = l => { Console.WriteLine(l); rep.AppendLine(l); File.WriteAllText(Path.Combine(od, "msval.txt"), rep.ToString()); };
+            say(string.Format(CI, "msval: {0} bubbles, cell {1:F3}, {2} tris, kappa {3}", c.Count, h, s0.Mesh.T.Count, kappa));
+            var csv = new System.Text.StringBuilder("snapshot,bubble,faces,volume,area,border_len,mean_width,rate_solver,rate_ms,border_angle_mean,measured_rate\n");
+
+            // Sphere check of the conventions: 4 pi L for a ball = 4 pi (2R) = 8 pi R = (2/R) 4 pi R^2.
+            var sph = MobiusMesher.Build(new List<Vec3> { new Vec3(0, 0, 0) }, new List<double> { 1.0 }, 0.05, out info);
+            var sm = Measure(sph, new double[] { 0, 2.0 });
+            say(string.Format(CI, "  sphere r 1 (mesh): 4 pi L = {0:F4} vs 8 pi = {1:F4} ({2:+0.00;-0.00} %); Young-Laplace side {3:F4}",
+                4 * Math.PI * sm[1].L, 8 * Math.PI, 100 * (4 * Math.PI * sm[1].L / (8 * Math.PI) - 1), sm[1].RateSolver));
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < 2000; i++) { s0.Step(); s0.RearrangeLog.Clear(); }
+            say(string.Format(CI, "  relaxed 2000 steps: {0} rearrangements, {1:F0} s", s0.Rearrangements, sw.Elapsed.TotalSeconds));
+            string[] names = { "relaxed", "ageing+300", "ageing+1200" };
+            int[] at = { 0, 300, 1200 };
+            int aged = 0;
+            for (int snap = 0; snap < names.Length; snap++)
+            {
+                if (snap > 0) { s0.S.Coarsening = kappa; while (aged < at[snap]) { s0.Step(); s0.RearrangeLog.Clear(); aged++; } }
+                var m = s0.Mesh;
+                var res = Measure(m, s0.Pressure);
+                // measured: actual target-volume change over the next 100 ageing steps (whole loop: Age + volume enforcement)
+                var v0 = (double[])s0.TargetVolume.Clone();
+                var meas = new Dictionary<int, double>();
+                if (snap > 0)
+                {
+                    int alive0 = m.BubbleCount;
+                    for (int i = 0; i < 100; i++) { s0.Step(); s0.RearrangeLog.Clear(); aged++; }
+                    foreach (var kv in res) if (!s0.IsDead(kv.Key) && s0.Mesh.BubbleCount == alive0) meas[kv.Key] = -(s0.TargetVolume[kv.Key] - v0[kv.Key]) / (100 * kappa);
+                }
+                var inner = res.Values.Where(q => q.Interior && q.BadEdges == 0).ToList();
+                foreach (var q in inner)
+                    csv.AppendLine(string.Format(CI, "{0},{1},{2},{3:G6},{4:G6},{5:G6},{6:G6},{7:G6},{8:G6},{9:F2},{10}", names[snap], q.Id, q.Faces, q.Volume, q.Area,
+                        q.BorderLen, q.L, q.RateSolver, q.RateMS, q.BorderAngle, meas.ContainsKey(q.Id) ? meas[q.Id].ToString("G6", CI) : ""));
+                File.WriteAllText(Path.Combine(od, "msval.csv"), csv.ToString());
+                // agreement: relative to the typical |rate| (rates cross zero, so per-bubble % errors blow up near 0)
+                double scale = Math.Sqrt(inner.Average(q => q.RateMS * q.RateMS));
+                var err = inner.Select(q => (q.RateSolver - q.RateMS) / scale).ToList();
+                double mx = inner.Average(q => q.RateMS), my = inner.Average(q => q.RateSolver);
+                double sxy = inner.Sum(q => (q.RateMS - mx) * (q.RateSolver - my)), sxx = inner.Sum(q => (q.RateMS - mx) * (q.RateMS - mx)), syy = inner.Sum(q => (q.RateSolver - my) * (q.RateSolver - my));
+                int signOk = inner.Count(q => Math.Sign(q.RateSolver) == Math.Sign(q.RateMS));
+                say(string.Format(CI, "  [{0}] {1} interior bubbles ({2} skipped: odd edges): slope {3:F3}, r {4:F4}, rms diff {5:F3} of rms rate, same sign {6}/{1}, border angle {7:F2} deg",
+                    names[snap], inner.Count, res.Values.Count(q => q.Interior && q.BadEdges > 0), sxy / sxx, sxy / Math.Sqrt(sxx * syy), Math.Sqrt(err.Average(e => e * e)), signOk,
+                    inner.Average(q => q.BorderAngle)));
+                if (meas.Count > 0)
+                {
+                    var pm = inner.Where(q => meas.ContainsKey(q.Id)).ToList();
+                    double e2 = Math.Sqrt(pm.Average(q => Math.Pow((meas[q.Id] - q.RateMS) / scale, 2)));
+                    say(string.Format(CI, "      measured volume change (next 100 steps) vs MS: rms diff {0:F3} of rms rate ({1} bubbles)", e2, pm.Count));
+                }
+                // 3D von Neumann by face count: normalised growth G = -rate / V^(1/3) (grows if > 0), mean per F; zero crossing
+                var byF = inner.GroupBy(q => q.Faces).OrderBy(g => g.Key).Select(g => new { F = g.Key, n = g.Count(), G = g.Average(q => -q.RateMS / Math.Pow(q.Volume, 1.0 / 3)) }).ToList();
+                say("      F: " + string.Join("  ", byF.Select(b => string.Format(CI, "{0}:{1:+0.0;-0.0}(n{2})", b.F, b.G, b.n))));
+                double fx = inner.Average(q => (double)q.Faces), gy = inner.Average(q => -q.RateMS / Math.Pow(q.Volume, 1.0 / 3));
+                double bxy = inner.Sum(q => (q.Faces - fx) * (-q.RateMS / Math.Pow(q.Volume, 1.0 / 3) - gy)), bxx = inner.Sum(q => (q.Faces - fx) * (q.Faces - fx));
+                say(string.Format(CI, "      linear fit G(F): zero crossing at F = {0:F1}", fx - gy / (bxy / bxx)));
+            }
+            File.WriteAllText(Path.Combine(od, "msval_end.obj"), FoamAnalysis.ToObj(s0.Mesh));
+            return 0;
+        }
         if (cmd == "stepcheck")
         {
             // harness stepcheck [n 40] [cell 0.1] [steps 600] [seed 1]: the same solve with SolverSettings.Threads 1 and 0 (all
@@ -1788,6 +1930,76 @@ public static class Program
         string outPath = Path.Combine(dir, "replay_result.obj");
         File.WriteAllText(outPath, FoamAnalysis.ToObj(s.Mesh));
         Console.WriteLine("  wrote " + outPath);
+    }
+
+    // Per-bubble geometry for msval (MacPherson-Srolovitz check).
+    class CellGeom
+    {
+        public int Id, Faces, BadEdges; public bool Interior;
+        public double Volume, Area, BorderLen, L, RateSolver, RateMS, BorderAngle;
+    }
+    static Dictionary<int, CellGeom> Measure(FoamMesh m, double[] pressure)
+    {
+        var tris = new Dictionary<int, List<int>>();
+        for (int t = 0; t < m.T.Count; t++)
+        {
+            var ft = m.T[t];
+            if (ft.Neg > 0) { if (!tris.ContainsKey(ft.Neg)) tris[ft.Neg] = new List<int>(); tris[ft.Neg].Add(t); }
+            if (ft.Pos > 0) { if (!tris.ContainsKey(ft.Pos)) tris[ft.Pos] = new List<int>(); tris[ft.Pos].Add(t); }
+        }
+        var vol = m.Volumes();
+        var res = new Dictionary<int, CellGeom>();
+        foreach (var kv in tris)
+        {
+            int k = kv.Key;
+            var g = new CellGeom { Id = k, Interior = true, Volume = k < vol.Length ? vol[k] : 0 };
+            var nbr = new HashSet<int>();
+            var edges = new Dictionary<long, List<int>>();
+            Func<int, int> other = t => m.T[t].Neg == k ? m.T[t].Pos : m.T[t].Neg;
+            // outward unit normal of triangle t for cell k ((B-A)x(C-A) points out of Neg)
+            Func<int, Vec3> nrm = t =>
+            {
+                var ft = m.T[t]; var n = Vec3.Cross(m.V[ft.B] - m.V[ft.A], m.V[ft.C] - m.V[ft.A]);
+                n = n * (1 / Math.Max(1e-30, n.Length)); return ft.Neg == k ? n : n * -1;
+            };
+            foreach (int t in kv.Value)
+            {
+                var ft = m.T[t]; int o = other(t);
+                if (o <= 0) g.Interior = false; else nbr.Add(o);
+                double a = 0.5 * Vec3.Cross(m.V[ft.B] - m.V[ft.A], m.V[ft.C] - m.V[ft.A]).Length;
+                g.Area += a;
+                double po = o > 0 && o < pressure.Length ? pressure[o] : 0;
+                g.RateSolver += a * (pressure[k] - po);
+                int[] vv = { ft.A, ft.B, ft.C };
+                for (int e = 0; e < 3; e++)
+                {
+                    int p = vv[e], q = vv[(e + 1) % 3];
+                    long key = (long)Math.Min(p, q) * 4000000000L + Math.Max(p, q);
+                    if (!edges.ContainsKey(key)) edges[key] = new List<int>();
+                    edges[key].Add(t);
+                }
+            }
+            double imc = 0, angSum = 0; int angN = 0;
+            foreach (var e in edges)
+            {
+                if (e.Value.Count != 2) { g.BadEdges++; continue; }
+                int t1 = e.Value[0], t2 = e.Value[1];
+                int p = (int)(e.Key / 4000000000L), q = (int)(e.Key % 4000000000L);
+                double len = (m.V[p] - m.V[q]).Length;
+                var n1 = nrm(t1); var n2 = nrm(t2);
+                double th = Math.Acos(Math.Max(-1, Math.Min(1, Vec3.Dot(n1, n2))));
+                var f2 = m.T[t2]; int opp = f2.A != p && f2.A != q ? f2.A : f2.B != p && f2.B != q ? f2.B : f2.C;
+                if (Vec3.Dot(m.V[opp] - m.V[p], n1) > 0) th = -th;     // concave (reflex) edge
+                imc += 0.5 * len * th;
+                if (other(t1) != other(t2)) { g.BorderLen += len; angSum += (Math.PI - Math.Abs(th)) * len; angN++; }
+            }
+            g.Faces = nbr.Count;
+            g.L = imc / (2 * Math.PI);
+            g.RateMS = 4 * Math.PI * (g.L - g.BorderLen / 12);
+            g.BorderAngle = g.BorderLen > 0 ? angSum / g.BorderLen * 180 / Math.PI : 0;
+            res[k] = g;
+        }
+        return res;
     }
 
     // Segment p-q against triangle a-b-c (Moller-Trumbore), strictly inside both.
