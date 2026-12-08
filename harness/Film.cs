@@ -18,6 +18,7 @@ using System.Text;
 //     drop B x y z r          free bubble appears there (no rebuild) and is moved by gravity / gather / pull
 //     add C x y z r           bubble added with a rebuild: inside the foam it wedges into the nearest border,
 //                             in the open it appears there (use when a drop would overlap)
+//     batch r N1 x y z N2 x y z ...   many bubbles of radius r in one rebuild (seeds in the open, or wedged into borders)
 //     pop B                   bubble bursts (outer: its air escapes; inner: merges into its biggest neighbour)
 //     resize A r              inflate / deflate toward radius r (ramped, volume rate limited)
 //     pull B x y z [s]        pull B's centroid toward a point (strength s, default 1); release B ends it
@@ -120,6 +121,13 @@ public static partial class Program
                         s0.RequestInsertFree(new Vec3(D(w[2]), D(w[3]), D(w[4])), D(w[5])); pendingNames.Enqueue(w[1]); break;
                     case "add":
                         s0.RequestAdd(D(w[5]), 1, true, new Vec3(D(w[2]), D(w[3]), D(w[4]))); pendingNames.Enqueue(w[1]); break;
+                    case "batch":
+                        {
+                            // batch r name x y z name x y z ...: many bubbles in ONE rebuild (a shell of a lattice)
+                            double br = D(w[1]); var ats = new List<Vec3>(); var rs = new List<double>();
+                            for (int j = 2; j + 3 < w.Length; j += 4) { pendingNames.Enqueue(w[j]); ats.Add(new Vec3(D(w[j + 1]), D(w[j + 2]), D(w[j + 3]))); rs.Add(br); }
+                            s0.RequestAddBatch(ats, rs, "film batch"); break;
+                        }
                     case "pop": s0.RequestPop(Id(w[1])); break;
                     case "resize":
                         {
