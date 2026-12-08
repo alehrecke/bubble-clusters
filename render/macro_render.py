@@ -20,7 +20,11 @@ P = dict(res=1600, samples=256, lens=100.0, fstop=2.8, focus=0.35, az=35.0, el=2
          border=0.012, bg=0.015, film="color", zoom=1.0, swell=0.8, fillet=1, voxel=0.25, smooth=4, key=60.0, rim=40.0, size_mm=30.0, light=0.5, look="Punchy", exposure=0.0, seed=3.0, outer_only=0, aspect=1.333,
          frame="cluster", unit_mm=4.0, border_mm=0.0, crop=0.6, cx=0.0, cy=0.0, lights="ring", film_spec=1.0, tz=0.85, focus_on="auto",
          wet=0.0, drain=0.0, node_swell=0.7,
-         hl="", hl_color="1.0,0.55,0.15", hl_alpha=0.35, hl_edges=1, hl_line=0.004, dual=0, plate=0)
+         hl="", hl_color="1.0,0.55,0.15", hl_alpha=0.35, hl_edges=1, hl_line=0.004, dual=0, plate=0,
+         hl_film=0, hl_walls=0.0)
+# hl_film = 1: the tint is layered over the real soap film (iridescence + reflections stay) instead of replacing it.
+# hl_walls > 0: films between two neighbours of the highlighted cell (the walls running out from its edges, like the films
+# to the wire in Plateau's frame experiment) get the same tint at this strength.
 # Geometry-primer callouts (2026-12-07): hl = comma list of bubble ids whose films get a translucent tint (the "shaded callout");
 # hl_edges draws that cell's borders as thin glowing lines (hl_line x cluster radius); dual = 1 draws centre-to-centre lines from
 # the highlighted cell to its neighbours and between neighbours that share a film (the dual polyhedron); plate = 1 adds a dark wet
@@ -138,6 +142,19 @@ def callout_material():
     return m
 
 
+def tinted_film(alpha, name):
+    """The soap film with a warm tint mixed over it (alpha = tint strength): still reads as a real film."""
+    m = film_material() if P["film"] != "clear" else clear_film_material(); m.name = name
+    N = m.node_tree.nodes; L = m.node_tree.links
+    out = next(n for n in N if n.type == "OUTPUT_MATERIAL"); src = out.inputs["Surface"].links[0].from_socket
+    pr = N.new("ShaderNodeBsdfPrincipled"); pr.inputs["Base Color"].default_value = HLC + (1,); pr.inputs["Roughness"].default_value = 0.4
+    pr.inputs["Transmission Weight"].default_value = 0.6
+    if "Emission Color" in pr.inputs: pr.inputs["Emission Color"].default_value = HLC + (1,); pr.inputs["Emission Strength"].default_value = 0.15
+    mix = N.new("ShaderNodeMixShader"); mix.inputs[0].default_value = alpha
+    L.new(src, mix.inputs[1]); L.new(pr.outputs[0], mix.inputs[2]); L.new(mix.outputs[0], out.inputs["Surface"])
+    return m
+
+
 def glow_material(name, col, strength=4.0):
     m = bpy.data.materials.new(name); m.use_nodes = True; N = m.node_tree.nodes; L = m.node_tree.links
     N.clear(); out = N.new("ShaderNodeOutputMaterial"); em = N.new("ShaderNodeEmission")
@@ -169,9 +186,13 @@ def tube_object(name, verts, edges, radius, mat, dots=0.0):
 
 
 if HL:
-    films.data.materials.append(callout_material())
+    films.data.materials.append(tinted_film(P["hl_alpha"], "callout") if P["hl_film"] else callout_material())
     kf = np.where(keep)[0]
     idx = [1 if (G[i][0] in HL or G[i][1] in HL) else 0 for i in kf]
+    if P["hl_walls"] > 0:
+        films.data.materials.append(tinted_film(P["hl_walls"], "walls"))
+        NB = {b if a in HL else a for a, b in G if (a in HL) != (b in HL) and min(a, b) > 0}
+        idx = [2 if (j == 0 and G[i][0] in NB and G[i][1] in NB) else j for i, j in zip(kf, idx)]
     films.data.polygons.foreach_set("material_index", idx)
     if P["hl_edges"]:
         # the highlighted cells' borders: border edges whose every film touches a highlighted cell
