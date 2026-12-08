@@ -9,7 +9,7 @@ using System.Linq;
 //   dotnet run -- bench            benchmarks with known answers (double/triple/quad + a random cluster)
 //   dotnet run -- obj <file.obj>   report on a recorded film mesh (e.g. from a GH run folder)
 //   dotnet run -- replay <runDir>  re-run a GH recording from its inputs.txt
-public static class Program
+public static partial class Program
 {
     static readonly CultureInfo CI = CultureInfo.InvariantCulture;
 
@@ -657,6 +657,7 @@ public static class Program
             say(string.Format(CI, "  {0} frames, {1} bubbles aged away, {2:F0} s", frame, s0.AgedAway, sw.Elapsed.TotalSeconds));
             return 0;
         }
+        if (cmd == "film") return Film(args);
         if (cmd == "scene")
         {
             // harness scene <name> <out.obj> [centreRatio 1.0] [steps 3000] [cell 0.06]
