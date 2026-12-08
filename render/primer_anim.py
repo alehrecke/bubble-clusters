@@ -21,7 +21,8 @@ P = dict(every=2, res=1280, samples=96, fps=24, size_mm=30.0, lens=100.0, fstop=
 # camera (azimuth, elevation) per stage mark; between marks it eases (gaussian over cam_smooth foam frames)
 CAM = dict(dome=(30, 25), double=(30, 30), two=(25, 45), triangle=(20, 65), square=(20, 65), pentagon=(20, 65),
            hexagon=(20, 65), heptagon=(20, 40), liftoff=(20, 12), tetrahedron=(30, 18), cube=(15, 12), kelvin=(25, 20),
-           dodecahedron=(25, 20), weaire_phelan=(30, 25), wp_cells=(30, 25), end_actC=(25, 20), end_actD=(30, 25))
+           dodecahedron=(25, 20), weaire_phelan=(30, 25), wp_cells=(30, 25), end_actC=(25, 20), end_actD=(30, 25),
+           disorder=(35, 25), plateau=(40, 20), ageing=(50, 25), end_actE=(60, 25))
 for kv in argv[2:]:
     k, v = kv.split("=", 1)
     P[k] = type(P[k])(v) if k in P else v
