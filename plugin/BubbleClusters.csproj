@@ -1,12 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- The compiled Grasshopper plugin: core/ + gh/BubbleEngine.cs + this folder -> dist/BubbleClusters.gha.
+  <!-- The compiled Pneuhaus Grasshopper plugin (Pneuhaus tab; one sub-category per tool):
+         Bubbles  = core/ + gh/BubbleEngine.cs, Physarum = networks/core/, components in this folder -> dist/Pneuhaus.gha.
+       Was BubbleClusters.gha until 2026-12-08 (same plugin GUID, so saved definitions still load).
        Release-optimized, so it runs the same code as the paste-in script about 6-8x faster.
        Build: dotnet build plugin -c Release   (see plugin/README.md for installing it in Rhino). -->
   <PropertyGroup>
     <!-- net48 loads in Rhino 8 in both runtime modes (.NET Core default and .NET Framework). -->
     <TargetFramework>net48</TargetFramework>
     <OutputType>Library</OutputType>
-    <AssemblyName>BubbleClusters</AssemblyName>
+    <AssemblyName>Pneuhaus</AssemblyName>
     <RootNamespace>BubbleClusters</RootNamespace>
     <LangVersion>7.3</LangVersion>
     <Nullable>disable</Nullable>
@@ -14,7 +16,7 @@
     <Optimize>true</Optimize>
     <CheckForOverflowUnderflow>false</CheckForOverflowUnderflow>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
-    <Version>0.6.0</Version>
+    <Version>0.7.0</Version>
     <NoWarn>CS0618;MSB3277;NU1701;CS1701;CS1702</NoWarn>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
@@ -28,6 +30,7 @@
   <ItemGroup>
     <Compile Include="../core/*.cs" />
     <Compile Include="../gh/BubbleEngine.cs" />
+    <Compile Include="../networks/core/*.cs" />
   </ItemGroup>
   <ItemGroup>
     <Reference Include="RhinoCommon"><HintPath>C:\Program Files\Rhino 8\System\RhinoCommon.dll</HintPath><Private>false</Private></Reference>
@@ -40,8 +43,10 @@
        Grasshopper keeps (and loads) a plugin installed by drag-and-drop. A stale copy there kept loading the old build
        after restarts (2026-10-18). Restart Rhino after building. -->
   <Target Name="CopyGha" AfterTargets="Build">
-    <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(MSBuildProjectDirectory)\..\dist\BubbleClusters.gha" />
-    <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(APPDATA)\Grasshopper\Libraries\BubbleClusters.gha" ContinueOnError="true"
+    <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(MSBuildProjectDirectory)\..\dist\Pneuhaus.gha" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(APPDATA)\Grasshopper\Libraries\Pneuhaus.gha" ContinueOnError="true"
           Condition="Exists('$(APPDATA)\Grasshopper\Libraries')" />
+    <!-- the old name: same plugin GUID and component GUIDs, so both loading at once would clash -->
+    <Delete Files="$(APPDATA)\Grasshopper\Libraries\BubbleClusters.gha;$(MSBuildProjectDirectory)\..\dist\BubbleClusters.gha" ContinueOnError="true" />
   </Target>
 </Project>

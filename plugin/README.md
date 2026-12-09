@@ -1,14 +1,28 @@
-# Bubble Clusters plugin (BubbleClusters.gha)
+# Pneuhaus plugin (Pneuhaus.gha)
 
-The compiled version of the bubble solver: same inputs, outputs and behaviour as the paste-in script
-(`gh/BubbleSolver.cs`), built in Release from the same files (`core/` + `gh/BubbleEngine.cs`).
+The studio's compiled Grasshopper plugin. Everything sits on the **Pneuhaus** tab, one sub-category per tool:
+
+| Sub-category | Components | Source |
+|---|---|---|
+| **Bubbles** | Bubble Solver, Border Curves, Border Detail, Stream Bed, Bubble Dual, Ring Seed, Ring Struts, Bubble Lattice, Size Field | `core/` + `gh/BubbleEngine.cs` |
+| **Physarum** | Physarum Network, Steiner Finder, Network Tubes (beta) | `networks/core/`, see `networks/README.md` |
+
+A new form-finding method or utility gets its own sub-category (the second string after "Pneuhaus" in the component's
+`base(...)` call), its pure-C# core in its own folder (added to `BubbleClusters.csproj`), and its components here.
+
+Until 2026-12-08 this was `BubbleClusters.gha`. The plugin GUID (`BubbleClustersInfo.Id`) and every component GUID are
+unchanged, so saved definitions still open; the build deletes the old `BubbleClusters.gha` from Libraries so the two
+never load together.
+
+The Bubble Solver here is the compiled version of the paste-in script (`gh/BubbleSolver.cs`): same inputs, outputs and
+behaviour, built in Release from the same files.
 
 ## Build
 
 ```
 dotnet build plugin -c Release
 ```
-This writes `dist/BubbleClusters.gha` **and copies it to `%APPDATA%\Grasshopper\Libraries\`**, which is where
+This writes `dist/Pneuhaus.gha` **and copies it to `%APPDATA%\Grasshopper\Libraries\`**, which is where
 Grasshopper loads plugins from. Then restart Rhino. Needs Rhino 8 at `C:\Program Files\Rhino 8` (net48 build,
 referencing RhinoCommon / Grasshopper there).
 
@@ -18,8 +32,8 @@ keeps going). Either build with Rhino closed, or, in Rhino, run `GrasshopperDeve
 
 ## Check which build is loaded
 
-The first line of the component's `Info` output is `Bubble Clusters build <date+letter>` (`Settings.Build` in
-`gh/BubbleEngine.cs`). If it's older than expected, there's a stale copy somewhere. Keep exactly one copy:
+The first line of the Bubble Solver's `Info` output is `Bubble Clusters build <date+letter>` (`Settings.Build` in
+`gh/BubbleEngine.cs`); Physarum Network's is `PhysarumNetwork build ...` (`PhysarumEngine.Build`). If it's older than expected, there's a stale copy somewhere. Keep exactly one copy:
 the one in `%APPDATA%\Grasshopper\Libraries\`. Don't also add `dist/` as a library folder, or Grasshopper finds two.
 
 History: on 2026-10-18 Grasshopper kept loading a copy dragged onto the canvas on 2026-10-16 (Grasshopper had copied it

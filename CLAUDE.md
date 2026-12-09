@@ -2,6 +2,11 @@
 
 A Rhino 8 / Grasshopper tool for generating physically correct soap bubble cluster geometry, implemented as C# script components. (Formerly `bubble-tool`, absorbed into CADcoding 2026-07-13.)
 
+**This repo also builds the Pneuhaus plugin** (`plugin/` → `Pneuhaus.gha`, renamed from `BubbleClusters.gha` on 2026-12-08): one Pneuhaus tab,
+one sub-category per tool. Bubbles = everything below. **Physarum** = `networks/` (Physarum Network, Steiner Finder, Network Tubes beta;
+moved from `Lab/tools/physarum-network` 2026-12-08): read `networks/README.md` before touching it. New form-finding tools/utilities get
+their own sub-category + core folder the same way (see `plugin/README.md`).
+
 **Location / repo:** `D:\AUGBOT\Pneuhaus\Tools\bubble-clusters\` = git repo `github.com/alehrecke/bubble-clusters` (private).
 Graduated out of `Pneuhaus/Lab/tools/` on 2026-10-16 (moved whole: the Lab prototype *was* the tool). `runs/` and build output are
 git-ignored; `harness/fixtures/` are tracked. Commit after each working change; push to `origin main`.
@@ -81,7 +86,7 @@ Read these pages at the start of any session before writing code:
   - `ClusterPacker`: soft-sphere pre-pass to the double-bubble spacing.
 - `harness/`: `dotnet run -c Release -- bench | replay <runDir> [steps] | obj <file.obj> | tune | debug`.
 - `gh/BubbleEngine.cs`: the GH-side logic (live loop, ApplyLive, preview, RunRecorder, RhinoMeshHost), shared by both front ends:
-  - `plugin/` (since 2026-10-16): **the compiled plugin**. `dotnet build plugin -c Release` → `dist/BubbleClusters.gha` (net48,
+  - `plugin/` (since 2026-10-16): **the compiled plugin**. `dotnet build plugin -c Release` → `dist/Pneuhaus.gha` (was BubbleClusters.gha until 2026-12-08; net48,
     references Rhino 8's DLLs). Component "Bubble Solver" on the Pneuhaus tab. Install/update: `plugin/README.md`.
     Downstream components take its Foam output: Border Curves, Border Detail, Stream Bed, and **Bubble Dual** (2026-10-24,
     `core/FoamDual.cs`): bubble centroids joined through their shared films, as arcs (centre A -> point on the film -> centre B,

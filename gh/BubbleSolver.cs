@@ -68,7 +68,7 @@ using Grasshopper.Kernel.Types;
 #endregion
 
 // Paste-in shim: Grasshopper calls RunScript; everything happens in BubbleEngine (merged below).
-// The compiled plugin (plugin/, BubbleClusters.gha) runs the same engine about 6-8x faster.
+// The compiled plugin (plugin/, Pneuhaus.gha) runs the same engine about 6-8x faster.
 public class Script_Instance : GH_ScriptInstance
 {
 #if GH_CHECK
