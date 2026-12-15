@@ -7,6 +7,7 @@
   <PropertyGroup>
     <!-- net48 loads in Rhino 8 in both runtime modes (.NET Core default and .NET Framework). -->
     <TargetFramework>net48</TargetFramework>
+    <RepoRoot Condition="'$(RepoRoot)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..'))</RepoRoot>
     <OutputType>Library</OutputType>
     <AssemblyName>Pneuhaus</AssemblyName>
     <RootNamespace>BubbleClusters</RootNamespace>
@@ -16,7 +17,7 @@
     <Optimize>true</Optimize>
     <CheckForOverflowUnderflow>false</CheckForOverflowUnderflow>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
-    <Version>0.7.0</Version>
+    <Version>0.8.0</Version>
     <NoWarn>CS0618;MSB3277;NU1701;CS1701;CS1702</NoWarn>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
@@ -24,13 +25,14 @@
     <!-- Repo path of the machine that built this .gha; Settings.RunsFolder writes recordings to <repo>\runs. -->
     <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
       <_Parameter1>RepoRoot</_Parameter1>
-      <_Parameter2>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..'))</_Parameter2>
+      <_Parameter2>$(RepoRoot)</_Parameter2>
     </AssemblyAttribute>
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../core/*.cs" />
     <Compile Include="../gh/BubbleEngine.cs" />
     <Compile Include="../networks/core/*.cs" />
+    <Compile Include="../inflatables/core/*.cs" />
   </ItemGroup>
   <ItemGroup>
     <Reference Include="RhinoCommon"><HintPath>C:\Program Files\Rhino 8\System\RhinoCommon.dll</HintPath><Private>false</Private></Reference>
@@ -45,8 +47,8 @@
   <Target Name="CopyGha" AfterTargets="Build">
     <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(MSBuildProjectDirectory)\..\dist\Pneuhaus.gha" />
     <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(APPDATA)\Grasshopper\Libraries\Pneuhaus.gha" ContinueOnError="true"
-          Condition="Exists('$(APPDATA)\Grasshopper\Libraries')" />
+          Condition="Exists('$(APPDATA)\Grasshopper\Libraries') And '$(Install)' != 'false'" />
     <!-- the old name: same plugin GUID and component GUIDs, so both loading at once would clash -->
-    <Delete Files="$(APPDATA)\Grasshopper\Libraries\BubbleClusters.gha;$(MSBuildProjectDirectory)\..\dist\BubbleClusters.gha" ContinueOnError="true" />
+    <Delete Files="$(APPDATA)\Grasshopper\Libraries\BubbleClusters.gha;$(MSBuildProjectDirectory)\..\dist\BubbleClusters.gha" ContinueOnError="true" Condition="'$(Install)' != 'false'" />
   </Target>
 </Project>

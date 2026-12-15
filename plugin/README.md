@@ -5,6 +5,7 @@ The studio's compiled Grasshopper plugin. Everything sits on the **Pneuhaus** ta
 | Sub-category | Components | Source |
 |---|---|---|
 | **Bubbles** | Bubble Solver, Border Curves, Border Detail, Stream Bed, Bubble Dual, Ring Seed, Ring Struts, Bubble Lattice, Size Field | `core/` + `gh/BubbleEngine.cs` |
+| **Inflatables** | Inflatable Flatten, Inflatable Refine, Weld Pattern, Inflate, Pattern From Curves | `inflatables/core/`, see `inflatables/README.md` |
 | **Physarum** | Physarum Network, Steiner Finder, Network Tubes (beta) | `networks/core/`, see `networks/README.md` |
 
 A new form-finding method or utility gets its own sub-category (the second string after "Pneuhaus" in the component's
@@ -23,7 +24,7 @@ behaviour, built in Release from the same files.
 dotnet build plugin -c Release
 ```
 This writes `dist/Pneuhaus.gha` **and copies it to `%APPDATA%\Grasshopper\Libraries\`**, which is where
-Grasshopper loads plugins from. Then restart Rhino. Needs Rhino 8 at `C:\Program Files\Rhino 8` (net48 build,
+Grasshopper loads plugins from. Then restart Rhino. (`-p:Install=false` only compiles. Building from a worktree: add `-p:RepoRoot=<main checkout>` so recordings go there.) Needs Rhino 8 at `C:\Program Files\Rhino 8` (net48 build,
 referencing RhinoCommon / Grasshopper there).
 
 If Rhino is running, the copy into Libraries can fail because the file is in use (the build prints a warning and

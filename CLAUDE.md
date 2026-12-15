@@ -4,7 +4,7 @@ A Rhino 8 / Grasshopper tool for generating physically correct soap bubble clust
 
 **This repo also builds the Pneuhaus plugin** (`plugin/` → `Pneuhaus.gha`, renamed from `BubbleClusters.gha` on 2026-12-08): one Pneuhaus tab,
 one sub-category per tool. Bubbles = everything below. **Physarum** = `networks/` (Physarum Network, Steiner Finder, Network Tubes beta;
-moved from `Lab/tools/physarum-network` 2026-12-08): read `networks/README.md` before touching it. New form-finding tools/utilities get
+moved from `Lab/tools/physarum-network` 2026-12-08): read `networks/README.md` before touching it. **Inflatables** = `inflatables/` (2026-12-14, two-sheet welded inflatables: flatten, weld pattern, inflate): read `inflatables/README.md` first. New form-finding tools/utilities get
 their own sub-category + core folder the same way (see `plugin/README.md`).
 
 **Location / repo:** `D:\AUGBOT\Pneuhaus\Tools\bubble-clusters\` = git repo `github.com/alehrecke/bubble-clusters` (private).

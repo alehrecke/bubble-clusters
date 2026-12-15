@@ -63,6 +63,8 @@ namespace Pneuhaus.Inflatables
         public TubeSpec Spec; public double EdgeLength, Energy; public int Flipped, DroppedPieces; public bool Overlaps;
         public double ReachableArea;        // fraction of area with Misfit < 5%
         public double P95Misfit; public string StartUsed = "";
+        /// <summary>The shape really wanted, vertex for vertex, when Target has been overshot by Refiner. Otherwise the same as Target.</summary>
+        public TriMesh Goal;
     }
 
     public class Flattener
@@ -300,12 +302,7 @@ namespace Pneuhaus.Inflatables
             if (m.F.Count < 8) throw new UserError("EdgeLength is too large for this surface.");
             var g = new Faces(m); uv = Arap(m, g, 60); int n = m.V.Count; double size = Math.Sqrt(g.Total);
             var P = Setup(m, g, spec, set);
-            var lap = new SparseChol(Laplacian(m, g, 1e-7 / g.Total), (i, a) => Coord(m, i, a), 3);
-            Action<double[], double[]> pre = (r, z) =>
-            {
-                var a = new double[n]; var b = new double[n]; for (int i = 0; i < n; i++) { a[i] = r[2 * i]; b[i] = r[2 * i + 1]; }
-                lap.Solve(a, a); lap.Solve(b, b); for (int i = 0; i < n; i++) { z[2 * i] = a[i]; z[2 * i + 1] = b[i]; }
-            };
+            var lap = new SparseChol(Laplacian(m, g, 1e-7 / g.Total), (i, a) => Coord(m, i, a), 3); var pre = Precondition(lap, n);
             // starts: the sheet stretched uniformly in one of six directions, plus a free local/global fit
             int K = 7; var runs = new Lbfgs[K]; double mid = 0.5 * (P.Lo + P.Hi); int done = 0;
             Parallel.For(0, K, k =>
@@ -351,6 +348,25 @@ namespace Pneuhaus.Inflatables
             set.Cancel.ThrowIfCancellationRequested();
             int bk = top.OrderBy(k => runs[k].E).First();
             var res = Package(m, g, runs[bk], spec, h, bk); res.DroppedPieces = dropped; return res;
+        }
+
+        static Action<double[], double[]> Precondition(SparseChol lap, int n)
+        {
+            return (r, z) =>
+            {
+                var a = new double[n]; var b = new double[n]; for (int i = 0; i < n; i++) { a[i] = r[2 * i]; b[i] = r[2 * i + 1]; }
+                lap.Solve(a, a); lap.Solve(b, b); for (int i = 0; i < n; i++) { z[2 * i] = a[i]; z[2 * i + 1] = b[i]; }
+            };
+        }
+
+        /// <summary>Flattens a slightly changed target starting from an earlier result: same triangles, same tube layout, adjusted.</summary>
+        public static FlatResult Again(FlatResult prev, List<Vec3> target, FlattenSettings set)
+        {
+            var m = new TriMesh { V = target, F = prev.Target.F }; var g = new Faces(m); int n = m.V.Count; var P = Setup(m, g, prev.Spec, set); var lap = new SparseChol(Laplacian(m, g, 1e-7 / g.Total), (i, a) => Coord(m, i, a), 3);
+            var x = new double[2 * n]; for (int i = 0; i < n; i++) { x[2 * i] = prev.UV[i].X; x[2 * i + 1] = prev.UV[i].Y; }
+            var o = new Lbfgs(x, P.Eval, Precondition(lap, n)) { MaxMove = 0.1 * Math.Sqrt(g.Total) }; double last = o.E;
+            for (int it = 0; it < set.Iterations && !o.Stalled; it++) { set.Cancel.ThrowIfCancellationRequested(); o.Step(); if (it % 40 == 39) { if (last - o.E < 1e-5 * o.E) break; last = o.E; } }
+            var r = Package(m, g, o, prev.Spec, prev.EdgeLength, 0); r.StartUsed = prev.StartUsed; r.Goal = prev.Goal; r.DroppedPieces = prev.DroppedPieces; return r;
         }
 
         static void ShapeOperators(TriMesh m, Faces g, double size, Problem P)
@@ -412,7 +428,7 @@ namespace Pneuhaus.Inflatables
                 double over = Math.Max(0, Math.Max(q.S0 / spec.StretchMax - 1, 1 - q.S0 / spec.StretchMin)); r.Misfit[t] = Math.Max(over, Math.Abs(q.S1 - 1));
                 if (r.Misfit[t] < 0.05) reach += g.A[t];
             }
-            r.ReachableArea = reach / g.Total; double acc = 0;
+            r.Goal = m; r.ReachableArea = reach / g.Total; double acc = 0;
             foreach (var t in Enumerable.Range(0, g.N).OrderBy(t => r.Misfit[t])) { acc += g.A[t]; r.P95Misfit = r.Misfit[t]; if (acc > 0.95 * g.Total) break; }
             r.Overlaps = SelfCross(loops.Select(l => l.Select(i => pts[i]).ToList()).ToList());
             return r;

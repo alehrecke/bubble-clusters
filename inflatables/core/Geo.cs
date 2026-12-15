@@ -324,7 +324,7 @@ namespace Pneuhaus.Inflatables
             if (hi - lo <= 4) return id;
             int ax = 0; for (int a = 1; a < 3; a++) if (b[a + 3] - b[a] > b[ax + 3] - b[ax]) ax = a;
             var key = new double[hi - lo]; for (int i = lo; i < hi; i++) { var f = m.F[idx[i]]; key[i - lo] = C(m.V[f[0]], ax) + C(m.V[f[1]], ax) + C(m.V[f[2]], ax); }
-            Array.Sort(key, idx, lo, hi - lo); int mid = (lo + hi) / 2;
+            var sub = new int[hi - lo]; Array.Copy(idx, lo, sub, 0, sub.Length); Array.Sort(key, sub); Array.Copy(sub, 0, idx, lo, sub.Length); int mid = (lo + hi) / 2;
             int l = Build(lo, mid), r = Build(mid, hi); node[id][2] = l; node[id][3] = r; return id;
         }
         double Dist2(int n, Vec3 p) { var b = box[n]; double s = 0; for (int a = 0; a < 3; a++) { double c = C(p, a), d = c < b[a] ? b[a] - c : c > b[a + 3] ? c - b[a + 3] : 0; s += d * d; } return s; }
