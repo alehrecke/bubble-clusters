@@ -45,17 +45,24 @@ How: each tile is inflated as a 4 x 4 patch and measured in its middle 2 x 2 cel
 aims for the nearest stretch pair the family can make (`TileSet.Project`); welds are laid out with two stripe fields as texture coordinates
 (`core/TilePattern.cs`). Written from the paper. Their code was read for pattern definitions only; it has no licence, so none is copied.
 
+Each tile also gets a bending stiffness along and across its lines: the inflated thickness squared (tension at a lever arm), with welds as
+hinges (fibres in series along a direction, side by side across it; the mean of both bounds). Straight tubes come out 87:1, long dashes 4:1,
+wavy 3:1, 45-degree dashes and beads 1:1. The flattener penalises curvature along each tile direction times that stiffness, so it picks
+parameters that bend where the target curves (the paper's bending term, simplified). Pockets the line ends can't reach get a passage through
+the thinnest weld next to them (`WeldPattern.Bridge`), so every pattern is one air space.
+
 Measured (`run.sh tiles`), average miss as a share of a flat sheet's, edge held / free:
 
 | Target | tubes | dashed | wavy | cosine |
 |---|---|---|---|---|
-| Shallow dome | 82 / 85% | 54 / 63% | 54 / 79% | 67 / 81% |
-| Steep dome | 48 / 97% | 35 / 108% | 28 / 59% | 42 / 104% |
-| Saddle | 3 / 86% | 5 / 31% | 6 / 94% | 6 / 48% |
-| Two bumps | 45 / 94% | 36 / 90% (10 air spaces: bug) | 30 / 86% | 37 / 56% |
+| Shallow dome | 82 / 85% | 53 / 48% | **34 / 46%** | 65 / 81% |
+| Steep dome | 48 / 97% | 35 / 110% | **30 / 47%** | 43 / 107% |
+| Saddle | **3** / 86% | 10 / **35%** | 6 / 92% | 6 / 44% |
+| Two bumps | 45 / 94% | 38 / 90% | **26 / 68%** | 41 / 69% |
 
-With Refine, edge held: dome dashed 17% (tubes 22%). With a free edge, Refine still diverges.
-Not yet: bending stiffness in the library (the paper's bending term), a per-shape choice of family, elliptic holes, the dashed air-space bug on bumps.
+Wavy is the best all-rounder; dashed or cosine for saddles with a free edge. Pattern flattening takes 15-40 s (tubes 2 s).
+With Refine, edge held: dome dashed 17% (before the bending term; tubes 22%). With a free edge, Refine still diverges.
+Not yet: an automatic choice of family per shape, elliptic holes, faster pattern flattening.
 
 ## Calibrate to a material
 

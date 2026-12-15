@@ -232,6 +232,29 @@ namespace Pneuhaus.Inflatables
         public List<PolyCurve2> Level(Func<double, double, double> f) { return Contour(W, (c, v) => { for (int k = 0; k < 4; k++) v[k] = f(W.V[c[k]], D.V[c[k]]); return true; }); }
 
         // ------------------------------------------------------------------ passages, outlines, numbers
+        /// <summary>From the largest air space, the shortest way through welds into another one; a passage is opened there.</summary>
+        bool Bridge(PatternSettings set, int[] lab, List<int> size)
+        {
+            int main = 1; for (int k = 2; k < size.Count; k++) if (size[k] > size[main]) main = k; int nx = W.Nx, N = lab.Length; var from = new int[N]; for (int k = 0; k < N; k++) from[k] = -2;
+            var q = new Queue<int>(); for (int k = 0; k < N; k++) if (lab[k] == main) { from[k] = -1; q.Enqueue(k); }
+            int hit = -1;
+            while (q.Count > 0 && hit < 0)
+            {
+                int k = q.Dequeue();
+                foreach (var d in new[] { -1, 1, -nx, nx })
+                {
+                    int l = k + d; if (l < 0 || l >= N || from[l] != -2 || D.V[l] <= 0) continue; if ((d == 1 || d == -1) && l / nx != k / nx) continue;
+                    if (lab[l] > 0 && lab[l] != main) { from[l] = k; hit = l; break; }
+                    if (lab[l] == 0 && W.V[l] >= 0) { from[l] = k; q.Enqueue(l); }
+                }
+            }
+            if (hit < 0) return false;
+            var path = new List<V2>(); for (int k = hit; k >= 0; k = from[k]) path.Add(W.At(k % nx, k / nx));
+            var a = path[0]; var b = path[path.Count - 1]; var dir = (a - b).Length > 1e-12 ? (a - b).Unit() : new V2(1, 0); var mid = path[path.Count / 2];
+            Open(new Gate { At = mid, Dir = dir.Perp(), Edge = false, P = Spacing, F = WeldWidth / Spacing, A = main, B = lab[hit] }, set);
+            return true;
+        }
+
         int Label(int[] lab, List<int> size)
         {
             Array.Clear(lab, 0, lab.Length); size.Clear(); size.Add(0); int n = 0; var q = new Stack<int>(); int nx = W.Nx;
@@ -293,6 +316,7 @@ namespace Pneuhaus.Inflatables
                 var g = gates.Where(x => at(x.SA) != at(x.SB) && at(x.SA) > 0 && at(x.SB) > 0).OrderBy(x => Passages.Any(q => (q - x.At).Length < 1e-9) ? 1 : 0).FirstOrDefault();
                 if (g == null) break; Open(g, set, 1 + 0.35 * round); AirSpaces = Label(lab, size);
             }
+            for (int round = 0; round < 60 && AirSpaces > 1 && set.Passages != 2; round++) { if (!Bridge(set, lab, size)) break; AirSpaces = Label(lab, size); } // pockets the line ends don't reach: open the thinnest weld next to them
             if (Flat != null && AirSpaces > 1) { for (int k = 0; k < lab.Length; k++) if (lab[k] > 0 && size[lab[k]] * cell < 1.5 * Spacing * Spacing) W.V[k] = Math.Max(0.02 * WeldWidth, -W.V[k]); int was = AirSpaces; AirSpaces = Label(lab, size); Tubes -= was - AirSpaces; }
             DropSpecks();
             if (AirSpaces > 1) Notes.Add(AirSpaces + " separate air spaces: " + (set.Passages == 2 ? "Passages is off." : "some tubes are not connected; each needs its own inlet or a gap in a weld."));

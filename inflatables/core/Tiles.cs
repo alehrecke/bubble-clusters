@@ -96,7 +96,7 @@ namespace Pneuhaus.Inflatables
     }
 
     /// <summary>What one tile does when inflated: shrink along the cell's x (along the lines) and y (across them).</summary>
-    public class TileSample { public double[] P; public double Sx, Sy, Shear, Curl; public int AirSpaces; public bool Ok; }
+    public class TileSample { public double[] P; public double Sx, Sy, Bx, By, Shear, Curl; public int AirSpaces; public bool Ok; }
 
     public static class Homogenize
     {
@@ -108,7 +108,7 @@ namespace Pneuhaus.Inflatables
             var pat = WeldPattern.FromCurves(new List<List<V2>> { box }, welds, w, 2 / Math.PI, new PatternSettings { Passages = 2, SeamAllowance = 0.1 });
             var sim = new InflateSim(pat, new InflateSettings { Detail = detail, Pressure = 1, Stiffness = 1e4 });
             while (!sim.Converged && sim.Iterations < 3000) { cancel.ThrowIfCancellationRequested(); sim.Step(25); }
-            var mid = sim.Middle(sim.Positions()); var wt = new double[sim.Rest.Count];
+            var pos = sim.Positions(); var mid = sim.Middle(pos); var wt = new double[sim.Rest.Count];
             foreach (var t in sim.Tri) { double a = Math.Abs(V2.Cross(sim.Rest[t[1]] - sim.Rest[t[0]], sim.Rest[t[2]] - sim.Rest[t[0]])) / 6; foreach (var v in t) wt[v] += a; }
             var idx = Enumerable.Range(0, sim.Rest.Count).Where(i => sim.Rest[i].X > 1 && sim.Rest[i].X < n - 1 && sim.Rest[i].Y > 1 && sim.Rest[i].Y < n - 1).ToList();
             double sw = idx.Sum(i => wt[i]); var xb = new V2(0, 0); var mb = Vec3.Zero; foreach (var i in idx) { xb = xb + sim.Rest[i] * (wt[i] / sw); mb += mid[i] * (wt[i] / sw); }
@@ -116,7 +116,21 @@ namespace Pneuhaus.Inflatables
             foreach (var i in idx) { var d = sim.Rest[i] - xb; var m = mid[i] - mb; cxx += wt[i] * d.X * d.X; cxy += wt[i] * d.X * d.Y; cyy += wt[i] * d.Y * d.Y; bx += m * (wt[i] * d.X); by += m * (wt[i] * d.Y); }
             double det = cxx * cyy - cxy * cxy; var ax = (bx * cyy - by * cxy) / det; var ay = (by * cxx - bx * cxy) / det; var nrm = Vec3.Cross(ax, ay).Normalized();
             double curl = 0; foreach (var i in idx) { double h = Vec3.Dot(mid[i] - mb, nrm); curl += wt[i] * h * h; }
-            return new TileSample { P = (double[])p.Clone(), Sx = ax.Length, Sy = ay.Length, Shear = Vec3.Dot(ax, ay) / (ax.Length * ay.Length), Curl = Math.Sqrt(curl / sw), AirSpaces = pat.AirSpaces, Ok = sim.Converged };
+            // bending: the inflated thickness squared (tension at a lever arm), welds are hinges. Fibres along x are in series along x and side by side across y.
+            const int G = 16; var h2 = new double[G, G]; var hw = new double[G, G];
+            foreach (var i in idx) { int bi = Math.Min(G - 1, (int)((sim.Rest[i].X - 1) / (n - 2) * G)), bj = Math.Min(G - 1, (int)((sim.Rest[i].Y - 1) / (n - 2) * G)); double th = (pos[sim.Top[i]] - pos[sim.Bot[i]]).Length / 2; h2[bi, bj] += wt[i] * th * th; hw[bi, bj] += wt[i]; }
+            double hmax = 0; for (int a = 0; a < G; a++) for (int b = 0; b < G; b++) if (hw[a, b] > 0) { h2[a, b] /= hw[a, b]; hmax = Math.Max(hmax, h2[a, b]); }
+            for (int a = 0; a < G; a++) for (int b = 0; b < G; b++) if (hw[a, b] == 0) { double sm = 0; int c = 0; for (int da = -1; da <= 1; da++) for (int db = -1; db <= 1; db++) { int x = a + da, y = b + db; if (x >= 0 && y >= 0 && x < G && y < G && hw[x, y] > 0) { sm += h2[x, y]; c++; } } h2[a, b] = c > 0 ? sm / c : 0; }
+            double eps = 1e-3 * hmax + 1e-12;
+            Func<bool, double> bend = alongX =>
+            {
+                Func<int, int, double> v = (i, j) => (alongX ? h2[i, j] : h2[j, i]) + eps; // i runs along the fibre
+                double serThenPar = 0, parThenSer = 0;
+                for (int j = 0; j < G; j++) { double inv = 0; for (int i = 0; i < G; i++) inv += 1 / v(i, j); serThenPar += G / inv; }
+                double inv2 = 0; for (int i = 0; i < G; i++) { double m = 0; for (int j = 0; j < G; j++) m += v(i, j); inv2 += G / m; } parThenSer = G / inv2;
+                return 0.5 * (serThenPar / G + parThenSer);
+            };
+            return new TileSample { P = (double[])p.Clone(), Bx = bend(true), By = bend(false), Sx = ax.Length, Sy = ay.Length, Shear = Vec3.Dot(ax, ay) / (ax.Length * ay.Length), Curl = Math.Sqrt(curl / sw), AirSpaces = pat.AirSpaces, Ok = sim.Converged };
         }
 
         /// <summary>Parts of a polyline inside an axis-aligned box.</summary>

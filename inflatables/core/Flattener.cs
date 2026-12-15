@@ -260,7 +260,15 @@ namespace Pneuhaus.Inflatables
                     E += 0.5 * A * (r0 * r0 + r1 * r1); double g0 = ds0[t] + A * r0, g1 = ds1[t] + A * r1, gp = dphi[t], ge = 0;
                     double q = Sxx[t] * s.V1.X * s.V1.X + 2 * Sxy[t] * s.V1.X * s.V1.Y + Syy[t] * s.V1.Y * s.V1.Y;  // curvature along the tube
                     double o = Sxx[t] * s.V1.X * s.V0.X + Sxy[t] * (s.V1.X * s.V0.Y + s.V1.Y * s.V0.X) + Syy[t] * s.V1.Y * s.V0.Y;
-                    E += 0.25 * Wk * A * q * q; ge -= Wk * A * q * o;
+                    if (Tiles != null && Tiles.HasStiffness)
+                    {
+                        // the pattern's own stiffness along its lines (kx) and across them (ky), where this triangle's stretch puts it
+                        double ky2 = Sxx[t] * s.V0.X * s.V0.X + 2 * Sxy[t] * s.V0.X * s.V0.Y + Syy[t] * s.V0.Y * s.V0.Y; double kx, ky, kx0, kx1, ky0, ky1;
+                        Tiles.Project(s.S0, s.S1, out kx, out ky, out kx0, out kx1, out ky0, out ky1);
+                        E += 0.25 * Wk * A * (kx * q * q + ky * ky2 * ky2); ge -= Wk * A * o * (kx * q - ky * ky2);
+                        g0 += 0.25 * Wk * A * (kx0 * q * q + ky0 * ky2 * ky2); g1 += 0.25 * Wk * A * (kx1 * q * q + ky1 * ky2 * ky2);
+                    }
+                    else { E += 0.25 * Wk * A * q * q; ge -= Wk * A * q * o; }
                     if (Guide != null) { double p0 = V2.Dot(s.V0, Guide[t]), p1 = V2.Dot(s.V1, Guide[t]); E += 0.5 * Wg * A * p0 * p0; ge += Wg * A * p0 * p1; }
                     double D = Math.Max(s.S0 * s.S0 - s.S1 * s.S1, 0.02);
                     double m10 = (gp * s.S0 + ge * s.S1) / D, m01 = (gp * s.S1 + ge * s.S0) / D;

@@ -269,9 +269,14 @@ namespace Pneuhaus.Inflatables
                 for (; ; )
                 {
                     bool moved = false; var t = T[at];
-                    for (int k = 0; k < 3; k++) if (orient(t[k], t[(k + 1) % 3], i) < 0) { at = N[at][k]; moved = true; break; }
+                    for (int kk = 0; kk < 3; kk++) { int k = (kk + guard) % 3; if (orient(t[k], t[(k + 1) % 3], i) < 0 && N[at][k] >= 0) { at = N[at][k]; moved = true; break; } } // rotating the first edge tried stops cycles on near-ties
                     if (!moved) break;
-                    if (++guard > 4 * T.Count + 10) throw new Exception("triangulation walk failed");
+                    if (++guard > 4 * T.Count + 10)
+                    {
+                        // still lost (round-off): take the triangle the point is least outside of
+                        double best = double.MinValue; for (int q = 0; q < T.Count; q++) { if (T[q] == null) continue; var u = T[q]; double m = Math.Min(orient(u[0], u[1], i), Math.Min(orient(u[1], u[2], i), orient(u[2], u[0], i))); if (m > best) { best = m; at = q; } }
+                        break;
+                    }
                 }
                 var f = T[at]; var nb = N[at]; int A = f[0], B = f[1], C = f[2], t0 = at, t1 = T.Count, t2 = t1 + 1;
                 T[t0] = new[] { A, B, i }; T.Add(new[] { B, C, i }); T.Add(new[] { C, A, i });

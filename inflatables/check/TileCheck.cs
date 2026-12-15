@@ -11,7 +11,7 @@ namespace Pneuhaus.Inflatables
             var f = TileFamily.Get(fam); var p = ps.Split(',').Select(double.Parse).ToArray(); var sw = Stopwatch.StartNew();
             var s = Homogenize.Measure(f, p, ratio, n, detail);
             Console.WriteLine("  {0} [{1}] n {2} detail {3} weld {4}: along x {5:F3}, across y {6:F3}, shear {7:F3}, curl {8:F4}, air spaces {9}, settled {10}, {11:F1} s",
-                fam, ps, n, detail, ratio, s.Sx, s.Sy, s.Shear, s.Curl, s.AirSpaces, s.Ok, sw.Elapsed.TotalSeconds);
+                fam, ps, n, detail, ratio, s.Sx, s.Sy, s.Shear, s.Curl, s.AirSpaces, s.Ok, sw.Elapsed.TotalSeconds); Console.WriteLine("      bending along lines {0:E2}, across {1:E2}, ratio {2:F1}", s.Bx, s.By, s.Bx / s.By);
         }
     }
 }
@@ -48,6 +48,12 @@ namespace Pneuhaus.Inflatables
             {
                 var ts = TileSet.For(fam, 0.125); double[] p; var q = ts.Project(1.3, 1.2, out p); var q2 = ts.Project(q.X, q.Y, out p);
                 Check(fam + ": projection is stable", (q2 - q).Length < 1e-6 && p != null, string.Format("{0} dense points, across stretch {1:F3}-{2:F3}, (1.3, 1.2) -> ({3:F3}, {4:F3}) [{5}]", ts.Points, ts.Lo0, ts.Hi0, q.X, q.Y, string.Join(", ", p.Select(v => v.ToString("F3")))));
+            }
+            foreach (var fam in TileFamily.Names)
+            {
+                var ts = TileSet.For(fam, 0.125); var rnd = new Random(3); double worst = 0; var sw0 = Stopwatch.StartNew();
+                for (int i = 0; i < 3000; i++) { double a = 0.9 + 1.0 * rnd.NextDouble(), b = 0.9 + 0.8 * rnd.NextDouble(); double[] p1, p2; ts.Brute = false; var q1 = ts.Project(a, b, out p1); ts.Brute = true; var q2 = ts.Project(a, b, out p2); worst = Math.Max(worst, Math.Abs((q1 - new V2(a, b)).Length - (q2 - new V2(a, b)).Length)); }
+                ts.Brute = false; Check(fam + ": fast nearest = brute force", worst < 1e-12, worst.ToString("E1"));
             }
             var spec = new TubeSpec { Tiles = TileSet.For("dashed", 0.125) };
             Check("flattening gradient with tiles", Flattener.GradientError(Shapes.Get("saddle"), spec) < 1e-4, Flattener.GradientError(Shapes.Get("saddle"), spec).ToString("E1"));
