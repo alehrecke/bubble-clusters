@@ -13,7 +13,10 @@ namespace Pneuhaus.Inflatables
         static partial void Extra(string mode, string[] a)
         {
             if (mode == "sweep") foreach (var n in a[2].Split(',')) Sweep(n, a.Length > 3 ? int.Parse(a[3]) : 5);
-            if (mode == "refine") foreach (var n in a[2].Split(',')) foreach (bool h in new[] { true, false }) Refine(n, h, a.Length > 3 ? double.Parse(a[3]) : 4, 4, a.Length > 4 ? double.Parse(a[4]) : 1);
+            if (mode == "refine") foreach (var n in a[2].Split(',')) foreach (bool h in new[] { true, false }) Refine(n, h, a.Length > 3 ? double.Parse(a[3]) : 4, 4, a.Length > 4 ? double.Parse(a[4]) : 1, a.Length > 5 ? a[5] : null);
+            if (mode == "tiles") TileChecks(a[1], a.Length > 2 ? a[2] : "dome,saddle,bumps", a.Length > 3 ? int.Parse(a[3]) : 5);
+            if (mode == "tilelib") TileLibrary(a[2]);
+            if (mode == "tile") TileProbe(a[2], a[3], int.Parse(a[4]), int.Parse(a[5]), double.Parse(a[6]));
             if (mode == "diagnose") Diagnose(a[2], a.Length > 3 ? int.Parse(a[3]) : 6);
             if (mode == "all" || mode == "pattern") Patterns();
             if (mode == "all" || mode == "inflate") Inflates(a.Length > 2 ? a[2] : null, a.Length > 3 ? int.Parse(a[3]) : 6);

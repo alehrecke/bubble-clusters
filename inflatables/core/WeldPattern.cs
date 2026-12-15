@@ -39,7 +39,7 @@ namespace Pneuhaus.Inflatables
 
     public class PolyCurve2 { public List<V2> P = new List<V2>(); public bool Closed; public double Length { get { double s = 0; for (int i = 0; i + 1 < P.Count; i++) s += (P[i + 1] - P[i]).Length; if (Closed && P.Count > 1) s += (P[0] - P[P.Count - 1]).Length; return s; } } }
 
-    public class WeldPattern
+    public partial class WeldPattern
     {
         public double Spacing, WeldWidth, TubeRatio = 2 / Math.PI;
         public List<PolyCurve2> Outline = new List<PolyCurve2>();        // edge of the air space (inner edge of the perimeter weld)
@@ -58,6 +58,7 @@ namespace Pneuhaus.Inflatables
         // ------------------------------------------------------------------ from a flattened target
         public static WeldPattern FromFlat(FlatResult r, PatternSettings set)
         {
+            if (r.Spec.Tiles != null) return FromTiles(r, set);
             var sp = r.Spec; var p = new WeldPattern { Flat = r, Spacing = sp.Spacing, WeldWidth = sp.WeldWidth, TubeRatio = sp.TubeRatio };
             foreach (var l in r.Loops) p.Outline.Add(new PolyCurve2 { P = l.Select(i => r.UV[i]).ToList(), Closed = true });
             // direction and stretch at the vertices
@@ -118,14 +119,14 @@ namespace Pneuhaus.Inflatables
         }
 
         // ------------------------------------------------------------------ from drawn curves
-        public static WeldPattern FromCurves(IList<List<V2>> outlines, IList<PolyCurve2> welds, double weldWidth, double tubeRatio, PatternSettings set)
+        public static WeldPattern FromCurves(IList<List<V2>> outlines, IList<PolyCurve2> welds, double weldWidth, double tubeRatio, PatternSettings set, FlatResult flat = null)
         {
             if (outlines.Count == 0) throw new UserError("Give at least one closed outline."); if (!(weldWidth > 0)) throw new UserError("WeldWidth must be above 0.");
-            var p = new WeldPattern { WeldWidth = weldWidth, TubeRatio = tubeRatio }; foreach (var o in outlines) p.Outline.Add(new PolyCurve2 { P = o, Closed = true });
+            var p = new WeldPattern { WeldWidth = weldWidth, TubeRatio = tubeRatio, Flat = flat }; foreach (var o in outlines) p.Outline.Add(new PolyCurve2 { P = o, Closed = true });
             double x0 = outlines.Min(o => o.Min(q => q.X)), y0 = outlines.Min(o => o.Min(q => q.Y)), w = outlines.Max(o => o.Max(q => q.X)) - x0, h = outlines.Max(o => o.Max(q => q.Y)) - y0;
             // spacing is only used for sizes of passages and triangles: area / total length of weld
             double area = Math.Abs(outlines.Sum(o => Enumerable.Range(0, o.Count).Sum(i => V2.Cross(o[i], o[(i + 1) % o.Count]) / 2))); double len = welds.Sum(c => c.Length);
-            p.Spacing = Math.Max(1.7 * weldWidth, Math.Min(Math.Min(w, h), len > 0 ? area / len : Math.Min(w, h)));
+            p.Spacing = flat != null ? flat.Spec.Spacing : Math.Max(1.7 * weldWidth, Math.Min(Math.Min(w, h), len > 0 ? area / len : Math.Min(w, h)));
             p.MakeGrids(weldWidth / 3, w, h, weldWidth + set.SeamAllowance, new V2(x0, y0)); var g = p.W; double band = 2 * p.Spacing; for (int i = 0; i < g.V.Length; i++) g.V[i] = -band;
             foreach (var c in welds) for (int i = 0; i + (c.Closed ? 0 : 1) < c.P.Count; i++) Stamp(g, c.P[i], c.P[(i + 1) % c.P.Count], Math.Min(band, 4 * weldWidth + 4 * g.H), weldWidth / 2);
             p.Centerlines = welds.ToList(); double fr = weldWidth / p.Spacing; p.Finish(set, x => new[] { p.Spacing, fr }); return p;

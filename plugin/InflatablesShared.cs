@@ -13,7 +13,7 @@ namespace BubbleClusters
     // Conversions shared by the Inflatables components (inflatables/core has no Rhino types).
     static class Infl
     {
-        public const string Build = "2026-12-14a";   // bump with every change that will be run in Rhino
+        public const string Build = "2026-12-14b";   // bump with every change that will be run in Rhino
 
         /// <summary>One inch in document units.</summary>
         public static double Inch
@@ -89,8 +89,12 @@ namespace BubbleClusters
         {
             double u = 1 / Inch; var cut = p.CutLine.SelectMany(c => c.P).ToList(); var s = new List<string>();
             if (cut.Count > 0) s.Add(string.Format("Sheet: {0:F1} x {1:F1} in, two layers", (cut.Max(q => q.X) - cut.Min(q => q.X)) * u, (cut.Max(q => q.Y) - cut.Min(q => q.Y)) * u));
-            s.Add(string.Format("{0} tubes, {1} air space{2}, {3} passages", p.Tubes, p.AirSpaces, p.AirSpaces == 1 ? "" : "s", p.Passages.Count));
-            s.Add(string.Format("Tube diameter when inflated: about {0:F1}-{1:F1} in", p.MinTube * p.TubeRatio * u, p.MaxTube * p.TubeRatio * u));
+            if (p.Family != "") s.Add(string.Format("Pattern: {0}, {1} weld lines, all {2:F2} in wide; {3} air space{4}, {5} passages", p.Family, p.Centerlines.Count, p.WeldWidth * u, p.AirSpaces, p.AirSpaces == 1 ? "" : "s", p.Passages.Count));
+            else
+            {
+                s.Add(string.Format("{0} tubes, {1} air space{2}, {3} passages", p.Tubes, p.AirSpaces, p.AirSpaces == 1 ? "" : "s", p.Passages.Count));
+                s.Add(string.Format("Tube diameter when inflated: about {0:F1}-{1:F1} in", p.MinTube * p.TubeRatio * u, p.MaxTube * p.TubeRatio * u));
+            }
             s.Add(string.Format("Welds: {0:F0} ft inside + {1:F0} ft perimeter", p.Centerlines.Sum(c => c.Length) * u / 12, p.Outline.Sum(c => c.Length) * u / 12)); s.AddRange(p.Notes); return string.Join("\n", s);
         }
     }

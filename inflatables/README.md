@@ -35,6 +35,28 @@ Average miss, as a share of what a plain flat sheet would miss by:
 - **Curvature limit:** with the default welds the sheet shrinks 18–32% across the tubes. A hemisphere in one piece is out of reach (67% of it is).
 - Finer spacing follows curves better, at the price of more welding and slower previews.
 
+## Repeating patterns (2024 method, branch `worktree-homogenized`, in progress)
+
+`Pattern` input on Inflatable Flatten: `tubes` (default, 2021) or a constant-width pattern: `dashed`, `wavy` (parallel wavy lines, the
+paper's "cosine"), `cosine` (tubes pinched into beads, our own variant). Weld Pattern, Refine and Inflate pick it up automatically.
+
+How: each tile is inflated as a 4 x 4 patch and measured in its middle 2 x 2 cells (straight tubes: 0.681 vs theory 0.682). Results are in
+`core/TileTables.cs`, made by `bash inflatables/check/run.sh tilelib <out> inflatables/core/TileTables.cs` (about 10 min). The flattener
+aims for the nearest stretch pair the family can make (`TileSet.Project`); welds are laid out with two stripe fields as texture coordinates
+(`core/TilePattern.cs`). Written from the paper. Their code was read for pattern definitions only; it has no licence, so none is copied.
+
+Measured (`run.sh tiles`), average miss as a share of a flat sheet's, edge held / free:
+
+| Target | tubes | dashed | wavy | cosine |
+|---|---|---|---|---|
+| Shallow dome | 82 / 85% | 54 / 63% | 54 / 79% | 67 / 81% |
+| Steep dome | 48 / 97% | 35 / 108% | 28 / 59% | 42 / 104% |
+| Saddle | 3 / 86% | 5 / 31% | 6 / 94% | 6 / 48% |
+| Two bumps | 45 / 94% | 36 / 90% (10 air spaces: bug) | 30 / 86% | 37 / 56% |
+
+With Refine, edge held: dome dashed 17% (tubes 22%). With a free edge, Refine still diverges.
+Not yet: bending stiffness in the library (the paper's bending term), a per-shape choice of family, elliptic holes, the dashed air-space bug on bumps.
+
 ## Calibrate to a material
 
 Weld a strip of parallel lines, long compared with the spacing. Measure from the first weld to the last, flat and inflated, away from the ends.

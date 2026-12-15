@@ -19,6 +19,8 @@ namespace Pneuhaus.Inflatables
         public bool ConstantWeld = false;
         /// <summary>Width of a flat tube after inflation / before. 2/pi = full circle; raise it if a sample shrinks less.</summary>
         public double TubeRatio = 2 / Math.PI;
+        /// <summary>Optional: a repeating weld pattern (Ren et al. 2024) instead of straight tubes. Then the flat sheet may stretch both ways, within what the family can do.</summary>
+        public TileSet Tiles;
 
         /// <summary>Inflated width / flat width, for a weld taking up fraction r of the spacing.</summary>
         public double Ratio(double r) { return TubeRatio * (1 - r) + r; }
@@ -65,6 +67,8 @@ namespace Pneuhaus.Inflatables
         public double P95Misfit; public string StartUsed = "";
         /// <summary>The shape really wanted, vertex for vertex, when Target has been overshot by Refiner. Otherwise the same as Target.</summary>
         public TriMesh Goal;
+        /// <summary>Per face: tile parameters (only with a tile pattern).</summary>
+        public double[][] Params;
     }
 
     public class Flattener
@@ -231,10 +235,10 @@ namespace Pneuhaus.Inflatables
         // ---- the energy
         class Problem
         {
-            public TriMesh M; public Faces G; public double Lo, Hi, Wphi, Wsig, Wk, Wg; public double[] Sxx, Sxy, Syy; public V2[] Guide; public int[] Ei, Ej; public double[] El;
+            public TileSet Tiles; public TriMesh M; public Faces G; public double Lo, Hi, Wphi, Wsig, Wk, Wg; public double[] Sxx, Sxy, Syy; public V2[] Guide; public int[] Ei, Ej; public double[] El;
             public double Eval(double[] x, double[] grad)
             {
-                int n = G.N; var sv = new Svd[n]; var ds0 = new double[n]; var dphi = new double[n]; double E = 0; Array.Clear(grad, 0, grad.Length);
+                int n = G.N; var sv = new Svd[n]; var ds0 = new double[n]; var ds1 = new double[n]; var dphi = new double[n]; double E = 0; Array.Clear(grad, 0, grad.Length);
                 for (int t = 0; t < n; t++)
                 {
                     var f = M.F[t]; double a = 0, b = 0, c = 0, d = 0;
@@ -246,11 +250,14 @@ namespace Pneuhaus.Inflatables
                     int i = Ei[e], j = Ej[e]; double s = V2.Cross(sv[i].U0, sv[j].U0), c = V2.Dot(sv[i].U0, sv[j].U0), w = Wphi * El[e]; // s = sin(phi_j - phi_i)
                     E += 0.5 * w * s * s; dphi[j] += w * s * c; dphi[i] -= w * s * c;
                     double q = sv[i].S0 - sv[j].S0; w = Wsig * El[e]; E += 0.5 * w * q * q; ds0[i] += w * q; ds0[j] -= w * q;
+                    if (Tiles != null) { q = sv[i].S1 - sv[j].S1; E += 0.5 * w * q * q; ds1[i] += w * q; ds1[j] -= w * q; }
                 }
                 for (int t = 0; t < n; t++)
                 {
-                    var s = sv[t]; double A = G.A[t] / G.Total, r0 = s.S0 < Lo ? s.S0 - Lo : s.S0 > Hi ? s.S0 - Hi : 0, r1 = s.S1 - 1;
-                    E += 0.5 * A * (r0 * r0 + r1 * r1); double g0 = ds0[t] + A * r0, g1 = A * r1, gp = dphi[t], ge = 0;
+                    var s = sv[t]; double A = G.A[t] / G.Total, r0, r1;
+                    if (Tiles != null) { double[] pp; var qq = Tiles.Project(s.S0, s.S1, out pp); r0 = s.S0 - qq.X; r1 = s.S1 - qq.Y; } // nearest stretch pair the pattern can make
+                    else { r0 = s.S0 < Lo ? s.S0 - Lo : s.S0 > Hi ? s.S0 - Hi : 0; r1 = s.S1 - 1; }
+                    E += 0.5 * A * (r0 * r0 + r1 * r1); double g0 = ds0[t] + A * r0, g1 = ds1[t] + A * r1, gp = dphi[t], ge = 0;
                     double q = Sxx[t] * s.V1.X * s.V1.X + 2 * Sxy[t] * s.V1.X * s.V1.Y + Syy[t] * s.V1.Y * s.V1.Y;  // curvature along the tube
                     double o = Sxx[t] * s.V1.X * s.V0.X + Sxy[t] * (s.V1.X * s.V0.Y + s.V1.Y * s.V0.X) + Syy[t] * s.V1.Y * s.V0.Y;
                     E += 0.25 * Wk * A * q * q; ge -= Wk * A * q * o;
@@ -268,7 +275,7 @@ namespace Pneuhaus.Inflatables
 
         static Problem Setup(TriMesh m, Faces g, TubeSpec spec, FlattenSettings set)
         {
-            var P = new Problem { M = m, G = g, Lo = spec.StretchMin, Hi = spec.StretchMax, Wphi = 4e-4 * set.Smooth, Wsig = 4e-3 * set.Smooth, Wk = 2e-3 * set.AvoidBending, Wg = 0.05 * set.GuideWeight };
+            var P = new Problem { Tiles = spec.Tiles, M = m, G = g, Lo = spec.Tiles != null ? spec.Tiles.Lo0 : spec.StretchMin, Hi = spec.Tiles != null ? spec.Tiles.Hi0 : spec.StretchMax, Wphi = 4e-4 * set.Smooth, Wsig = 4e-3 * set.Smooth, Wk = 2e-3 * set.AvoidBending, Wg = 0.05 * set.GuideWeight };
             ShapeOperators(m, g, Math.Sqrt(g.Total), P);
             DualEdges(m, g, P);
             if (set.Guide != null)
@@ -282,6 +289,7 @@ namespace Pneuhaus.Inflatables
         /// <summary>Largest relative difference between the energy's gradient and finite differences (for the checks).</summary>
         public static double GradientError(TriMesh m, TubeSpec spec)
         {
+            spec.Check();
             var g = new Faces(m); var P = Setup(m, g, spec, new FlattenSettings { Guide = p => new Vec3(1, 0.3, 0), Smooth = 50, AvoidBending = 50 });
             var x = Arap(m, g, 10); var r = new Random(2); double h = Math.Sqrt(g.Total / g.N); for (int i = 0; i < x.Length; i += 2) { x[i] = x[i] * 1.5 + .04 * h * r.NextDouble(); x[i + 1] += .04 * h * r.NextDouble(); }
             var gr = new double[x.Length]; var tmp = new double[x.Length]; P.Eval(x, gr); double worst = 0, scale = gr.Max(v => Math.Abs(v));
@@ -322,8 +330,9 @@ namespace Pneuhaus.Inflatables
                         {
                             var f = m.F[t]; double a = 0, b = 0, c = 0, d = 0;
                             for (int j = 0; j < 3; j++) { int v = 2 * f[j]; a += x[v] * g.Gx[t, j]; b += x[v] * g.Gy[t, j]; c += x[v + 1] * g.Gx[t, j]; d += x[v + 1] * g.Gy[t, j]; }
-                            var q = Decompose(a, b, c, d); double s0 = Math.Max(P.Lo, Math.Min(P.Hi, q.S0)), w = g.A[t] / g.Total;
-                            var jx = q.V0 * (s0 * q.U0.X) + q.V1 * q.U1.X; var jy = q.V0 * (s0 * q.U0.Y) + q.V1 * q.U1.Y;
+                            var q = Decompose(a, b, c, d); double s0 = Math.Max(P.Lo, Math.Min(P.Hi, q.S0)), s1 = 1, w = g.A[t] / g.Total;
+                            if (P.Tiles != null) { double[] pp; var qq = P.Tiles.Project(q.S0, q.S1, out pp); s0 = qq.X; s1 = qq.Y; }
+                            var jx = q.V0 * (s0 * q.U0.X) + q.V1 * (s1 * q.U1.X); var jy = q.V0 * (s0 * q.U0.Y) + q.V1 * (s1 * q.U1.Y);
                             for (int j = 0; j < 3; j++) { rx[f[j]] += w * (jx.X * g.Gx[t, j] + jx.Y * g.Gy[t, j]); ry[f[j]] += w * (jy.X * g.Gx[t, j] + jy.Y * g.Gy[t, j]); }
                         }
                         lap.Solve(rx, rx); lap.Solve(ry, ry); for (int i = 0; i < n; i++) { x[2 * i] = rx[i]; x[2 * i + 1] = ry[i]; }
@@ -417,7 +426,7 @@ namespace Pneuhaus.Inflatables
             }
             { double c = Math.Cos(rot), s = Math.Sin(rot); for (int i = 0; i < n; i++) pts[i] = new V2(c * pts[i].X - s * pts[i].Y, s * pts[i].X + c * pts[i].Y); }
             var lo = new V2(pts.Min(p => p.X), pts.Min(p => p.Y)); for (int i = 0; i < n; i++) pts[i] = pts[i] - lo;
-            var r = new FlatResult { Target = m, UV = pts, Loops = loops, Spec = spec, EdgeLength = h, Energy = o.E, Stretch = new double[g.N], Along = new double[g.N], Across = new V2[g.N], TubeDir = new Vec3[g.N], Misfit = new double[g.N], StartUsed = start < 6 ? (start * 30) + " deg" : "free" };
+            var r = new FlatResult { Target = m, UV = pts, Loops = loops, Spec = spec, EdgeLength = h, Energy = o.E, Stretch = new double[g.N], Along = new double[g.N], Across = new V2[g.N], TubeDir = new Vec3[g.N], Misfit = new double[g.N], Params = spec.Tiles != null ? new double[g.N][] : null, StartUsed = start < 6 ? (start * 30) + " deg" : "free" };
             double reach = 0;
             for (int t = 0; t < g.N; t++)
             {
@@ -425,7 +434,8 @@ namespace Pneuhaus.Inflatables
                 for (int k = 0; k < 3; k++) { var p = pts[f[k]]; a += p.X * g.Gx[t, k]; b += p.X * g.Gy[t, k]; c += p.Y * g.Gx[t, k]; d += p.Y * g.Gy[t, k]; }
                 var q = Decompose(a, b, c, d); if (q.S1 <= 0) r.Flipped++;
                 r.Stretch[t] = q.S0; r.Along[t] = q.S1; r.Across[t] = q.U0; r.TubeDir[t] = g.E1[t] * q.V1.X + g.E2[t] * q.V1.Y;
-                double over = Math.Max(0, Math.Max(q.S0 / spec.StretchMax - 1, 1 - q.S0 / spec.StretchMin)); r.Misfit[t] = Math.Max(over, Math.Abs(q.S1 - 1));
+                if (spec.Tiles != null) { double[] pp; var qq = spec.Tiles.Project(q.S0, q.S1, out pp); r.Params[t] = pp; r.Misfit[t] = Math.Max(Math.Abs(q.S0 / qq.X - 1), Math.Abs(q.S1 / qq.Y - 1)); }
+                else { double over = Math.Max(0, Math.Max(q.S0 / spec.StretchMax - 1, 1 - q.S0 / spec.StretchMin)); r.Misfit[t] = Math.Max(over, Math.Abs(q.S1 - 1)); }
                 if (r.Misfit[t] < 0.05) reach += g.A[t];
             }
             r.Goal = m; r.ReachableArea = reach / g.Total; double acc = 0;
