@@ -61,7 +61,7 @@ namespace Pneuhaus.Inflatables
         List<int[]> tris = new List<int[]>(); List<int[]> edges = new List<int[]>(); // triangles (2-parameter) and outline / polyline edges
         Dictionary<long, List<int>> bins = new Dictionary<long, List<int>>(), ebins = new Dictionary<long, List<int>>(); double bh; int ex0, ex1, ey0, ey1;
 
-        public static TileSet For(string family, double ratio)
+        public static TileSet For(string family, double ratio, Calibration cal = null)
         {
             var fam = TileFamily.Get(family); if (fam == null) return null;
             var tabs = TileTables.All.Where(t => t.Family == fam.Name).OrderBy(t => t.Ratio).ToList(); if (tabs.Count == 0) throw new UserError("No measured tiles for the " + fam.Name + " family.");
@@ -74,6 +74,13 @@ namespace Pneuhaus.Inflatables
             double km = Enumerable.Range(0, n).Where(k => ok[k]).Select(k => Math.Max(kx[k], ky[k])).DefaultIfEmpty(0).Max(); if (km > 0) for (int k = 0; k < n; k++) { kx[k] /= km; ky[k] /= km; }
             set.HasStiffness = km > 0; set.kx = kx; set.ky = ky;
             var axes = a.Axes.Select((x, i) => x.Select((v, k) => (1 - f) * v + f * b.Axes[i][k]).ToArray()).ToArray(); // the cosine grid depends on the weld width
+            if (cal != null && cal.Measured.Count > 0)
+            {
+                // scale the library to the measured strips: shrink factors blended between them across the parameters
+                var raw = For(family, ratio); cal.Family = fam.Name; cal.Predicted = cal.Measured.Select(m => raw.Predict(m.P)).ToList(); var tmp = new TileTable(a.Family, ratio, axes, a.Sx, a.Sy, ok);
+                for (int k = 0; k < n; k++) if (ok[k]) { var fct = cal.Factor(tmp.ParamsAt(k), axes); s1[k] /= fct.X; s0[k] /= fct.Y; }
+                set.Note = (set.Note + " Calibrated to " + cal.Measured.Count + " measured strip" + (cal.Measured.Count == 1 ? "" : "s") + ".").Trim();
+            }
             set.Make(new TileTable(a.Family, ratio, axes, a.Sx, a.Sy, ok), s0, s1, ok); return set;
         }
 
@@ -202,6 +209,16 @@ namespace Pneuhaus.Inflatables
             return w[0] >= -1e-9 && w[1] >= -1e-9 && w[2] >= -1e-9;
         }
         public int Points { get { return pts.Count; } }
+
+        /// <summary>Inflated / flat along and across the lines, for tile parameters p (the nearest dense sample).</summary>
+        public V2 Predict(double[] p)
+        {
+            int np = Family.ParamNames.Length; if (p == null || p.Length != np) throw new UserError("The " + Family.Name + " pattern needs " + np + " parameter(s): " + string.Join(", ", Family.ParamNames) + ".");
+            var lo = Family.Lo; var hi = Family.Hi; int best = -1; double bd = double.MaxValue;
+            for (int i = 0; i < pts.Count; i++) { double d = 0; for (int a = 0; a < np; a++) { double q = (par[i][a] - p[a]) / Math.Max(1e-9, hi[a] - lo[a]); d += q * q; } if (d < bd) { bd = d; best = i; } }
+            if (bd > 0.01) throw new UserError("Those " + Family.Name + " settings aren't in the measured range (too close to sealing pockets or closing the tubes).");
+            return new V2(1 / pts[best].Y, 1 / pts[best].X);
+        }
         public IEnumerable<V2> Outline() { foreach (var e in edges) { yield return pts[e[0]]; yield return pts[e[1]]; } }
     }
 }

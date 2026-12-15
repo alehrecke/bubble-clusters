@@ -13,7 +13,7 @@ namespace BubbleClusters
     // Conversions shared by the Inflatables components (inflatables/core has no Rhino types).
     static class Infl
     {
-        public const string Build = "2026-12-14c";   // bump with every change that will be run in Rhino
+        public const string Build = "2026-12-15a";   // bump with every change that will be run in Rhino
 
         /// <summary>One inch in document units.</summary>
         public static double Inch

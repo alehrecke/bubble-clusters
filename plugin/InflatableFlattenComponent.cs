@@ -42,6 +42,7 @@ namespace BubbleClusters
             p.AddNumberParameter("EdgeLength", "EdgeLength", "Triangle size for the solve. 0 = automatic (about 2000 triangles).", GH_ParamAccess.item, 0);
             p.AddTextParameter("Pattern", "Pattern", "tubes = straight tubes, welds of varying width (2021 paper). Repeating patterns with constant-width welds (2024 paper): " +
                 "dashed (separate dashes; one air space, the evenest stiffness), wavy (parallel wavy lines), cosine (tubes pinched into beads). Patterns bend more evenly than tubes and can shrink both ways.", GH_ParamAccess.item, "tubes");
+            p.AddGenericParameter("Calibration", "Calibration", "Optional, from Calibrate Pattern (same Pattern): the library scaled to your measured test strips.", GH_ParamAccess.item);
             for (int i = 1; i < p.ParamCount; i++) p[i].Optional = true;
         }
 
@@ -60,18 +61,19 @@ namespace BubbleClusters
             if (DA.Iteration > 0) { AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "One target at a time: only the first is solved. Copy the component for more."); return; }
             IGH_Goo goo = null; var cuts = new List<Curve>(); var guide = new List<Curve>(); double sp = 0, ww = 0, mr = .5, tr = 0, gs = 1, sm = 1, ab = 1, el = 0; bool cw = false;
             if (!DA.GetData(0, ref goo)) return; DA.GetDataList(1, cuts); DA.GetData(2, ref sp); DA.GetData(3, ref ww); DA.GetData(4, ref mr); DA.GetData(5, ref cw); DA.GetData(6, ref tr); DA.GetDataList(7, guide);
-            DA.GetData(8, ref gs); DA.GetData(9, ref sm); DA.GetData(10, ref ab); DA.GetData(11, ref el); string pat = "tubes"; DA.GetData(12, ref pat); pat = (pat ?? "").Trim().ToLowerInvariant(); if (pat == "" || pat == "0") pat = "tubes";
+            DA.GetData(8, ref gs); DA.GetData(9, ref sm); DA.GetData(10, ref ab); DA.GetData(11, ref el); string pat = "tubes"; DA.GetData(12, ref pat); pat = (pat ?? "").Trim().ToLowerInvariant(); if (pat == "" || pat == "0") pat = "tubes"; var cal = Infl.Unwrap<Calibration>(DA, 13);
             if (sp <= 0) sp = 4 * Infl.Inch; if (ww <= 0) ww = sp / 8; if (tr <= 0) tr = 2 / Math.PI;
             try
             {
                 var spec = new TubeSpec { Spacing = sp, WeldWidth = ww, MaxWeldRatio = mr, ConstantWeld = cw, TubeRatio = tr }; spec.Check();
-                if (pat != "tubes" && pat != "tube") { spec.Tiles = TileSet.For(pat, ww / sp); if (spec.Tiles == null) throw new UserError("Pattern must be tubes, dashed, wavy or cosine."); }
+                if (pat != "tubes" && pat != "tube") { if (cal != null && cal.Family != null && cal.Family != TileFamily.Get(pat)?.Name) throw new UserError("The Calibration is for the " + cal.Family + " pattern, not " + pat + ".");
+                    spec.Tiles = TileSet.For(pat, ww / sp, cal); if (spec.Tiles == null) throw new UserError("Pattern must be tubes, dashed, wavy or cosine."); }
                 var tm = Infl.Target(goo, 0); var cl = cuts.Where(c => c != null).Select(c => (IList<Vec3>)Infl.Sample(c, 60)).ToList();
                 var set = new FlattenSettings { Smooth = Math.Max(0, sm), AvoidBending = Math.Max(0, ab), GuideWeight = Math.Max(0, gs), EdgeLength = Math.Max(0, el) };
                 var gp = new List<Vec3>(); var gd = new List<Vec3>();
                 foreach (var c in guide.Where(c => c != null)) foreach (var t in c.DivideByCount(40, true)) { gp.Add(Infl.V3(c.PointAt(t))); var v = c.TangentAt(t); gd.Add(new Vec3(v.X, v.Y, v.Z)); }
                 if (gp.Count > 0) set.Guide = q => { int b = 0; double d = double.MaxValue; for (int i = 0; i < gp.Count; i++) { double e = (gp[i] - q).LengthSq; if (e < d) { d = e; b = i; } } return gd[b]; };
-                string sig = string.Join("|", Infl.Hash(tm), Infl.Hash(cl.SelectMany(c => c).Concat(gp).Concat(gd).SelectMany(v => new[] { v.X, v.Y, v.Z })), sp, ww, mr, cw, tr, gs, sm, ab, el, pat);
+                string sig = string.Join("|", Infl.Hash(tm), Infl.Hash(cl.SelectMany(c => c).Concat(gp).Concat(gd).SelectMany(v => new[] { v.X, v.Y, v.Z })), sp, ww, mr, cw, tr, gs, sm, ab, el, pat, cal == null ? "" : cal.Report());
                 if (sig != doneSig && sig != jobSig) Launch(sig, tm, cl, spec, set);
             }
             catch (UserError e) { Cancel(); doneSig = null; result = null; AddRuntimeMessage(GH_RuntimeMessageLevel.Error, e.Message); DA.SetData(5, e.Message); return; }

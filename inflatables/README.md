@@ -15,6 +15,9 @@ its length but gets narrower (a flat tube of width w becomes 2w/π), so the dire
 | **Inflatable Refine** | Optional. Inflates, measures the miss, aims past it, repeats; keeps the best round. Edge held. | 10–30 s a round |
 | **Weld Pattern** | Weld lines (forking where needed), air passages, perimeter weld, cut line, inlet. Flat, full size, world XY. | ~1 s |
 | **Inflate** | The shape the sheets settle into, live, coloured by distance from the target. | 10–60 s |
+| **Test Strip** | A strip of one pattern with four measuring marks, to weld, inflate and measure. Predicts the result. | instant |
+| **Calibrate Pattern** | Measured strips -> Calibration for Inflatable Flatten (patterns), or TubeRatio (tubes). | instant |
+| **Export Pattern** | DXF (model units) + SVG (mm), one layer per job, registration crosses, label. Never overwrites. | instant |
 | **Pattern From Curves** | Your own drawn outline + weld lines → something Inflate can run. Good for test strips. | instant |
 
 Every fabrication choice is an input: spacing, weld width, constant or varying welds, passages, seam allowance, pressure, sheet stiffness
@@ -66,8 +69,15 @@ Not yet: an automatic choice of family per shape, elliptic holes, faster pattern
 
 ## Calibrate to a material
 
-Weld a strip of parallel lines, long compared with the spacing. Measure from the first weld to the last, flat and inflated, away from the ends.
-With ratio = inflated / flat: `TubeRatio = (ratio × Spacing − WeldWidth) / (Spacing − WeldWidth)`. 0.637 is a perfect circle.
+1. **Test Strip**: pick the Pattern and its Params (a few settings across the range you expect to use), same Spacing and WeldWidth as the
+   design. Export it with its Marks wired into **Export Pattern**, weld, mark the four points.
+2. Inflate to working pressure. Measure the straight distance between the marks (a ruler laid over the strip, not a tape over the bumps):
+   Along = average of 1-2 and 4-3, Across = average of 1-4 and 2-3, each inflated / flat.
+3. **Calibrate Pattern**: one entry per strip in Param1 (Param2 for dashed), Along, Across. Wire Calibration into **Inflatable Flatten**.
+   The Info shows measured vs predicted per strip. Straight tubes: put Across in, take TubeRatio out.
+
+Simulated strips (6 x 4 tiles) land within 3% of the library, so a bigger gap than that is the material talking.
+See `ROADMAP.md` for what comes next.
 
 ## Code
 

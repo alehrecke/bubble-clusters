@@ -5,7 +5,7 @@ The studio's compiled Grasshopper plugin. Everything sits on the **Pneuhaus** ta
 | Sub-category | Components | Source |
 |---|---|---|
 | **Bubbles** | Bubble Solver, Border Curves, Border Detail, Stream Bed, Bubble Dual, Ring Seed, Ring Struts, Bubble Lattice, Size Field | `core/` + `gh/BubbleEngine.cs` |
-| **Inflatables** | Inflatable Flatten, Inflatable Refine, Weld Pattern, Inflate, Pattern From Curves | `inflatables/core/`, see `inflatables/README.md` |
+| **Inflatables** | Inflatable Flatten, Inflatable Refine, Weld Pattern, Inflate, Pattern From Curves, Test Strip, Calibrate Pattern, Export Pattern | `inflatables/core/`, see `inflatables/README.md` |
 | **Physarum** | Physarum Network, Steiner Finder, Network Tubes (beta) | `networks/core/`, see `networks/README.md` |
 
 A new form-finding method or utility gets its own sub-category (the second string after "Pneuhaus" in the component's
